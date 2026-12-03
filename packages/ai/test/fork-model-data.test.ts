@@ -6,6 +6,7 @@ import { applyForkModelMetadata, getForkImageModels } from "../scripts/fork-mode
 import { hydrateModelCatalog } from "../scripts/hydrate-model-catalog.ts";
 import { MODEL_DATA_MANIFEST_FILE, validateGeneratedModelData } from "../scripts/model-data.ts";
 import type { Api, ClassifierModel, Model } from "../src/types.ts";
+import { generateModelsFixture } from "./generate-models-fixture.ts";
 
 const roots: string[] = [];
 
@@ -32,6 +33,27 @@ function chat(provider: string, id: string, api: Api = "openai-responses"): Mode
 }
 
 describe("fork model metadata", () => {
+	it("retains direct Fable fallback pricing without listing the retired fallback model", () => {
+		const model = chat("anthropic", "claude-fable-5-2", "anthropic-messages");
+		model.compat = { supportsMidConvoEffort: true, supportsStrictTools: true };
+		applyForkModelMetadata(model);
+		expect(model.compat).toEqual({
+			supportsMidConvoEffort: true,
+			supportsStrictTools: true,
+			allowedFallbackModels: [
+				{
+					provider: "anthropic",
+					model: "claude-opus-5",
+					cost: { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 },
+				},
+			],
+		});
+		const catalog = generateModelsFixture({});
+		expect(catalog.anthropic[model.id]).toMatchObject({ compat: model.compat });
+		expect(catalog.anthropic).not.toHaveProperty("claude-opus-5");
+		expect(catalog.openrouter["anthropic/claude-fable-5.2"].compat).not.toHaveProperty("allowedFallbackModels");
+	});
+
 	it.each([
 		["openai", "gpt-4o", false],
 		["openai", "gpt-5", false],
@@ -249,7 +271,10 @@ describe("fork model metadata", () => {
 				classifier,
 			],
 			azure: [chat("azure", "gpt-6-sol", "azure-openai-responses"), deepseek],
-			anthropic: [chat("anthropic", "claude-opus-5-5", "anthropic-messages")],
+			anthropic: [
+				chat("anthropic", "claude-opus-5-5", "anthropic-messages"),
+				chat("anthropic", "claude-fable-5-2", "anthropic-messages"),
+			],
 		};
 		const path = join(root, "models.all.json");
 		writeFileSync(path, JSON.stringify(catalog));
@@ -289,6 +314,20 @@ describe("fork model metadata", () => {
 			thinkingLevelMap: { minimal: null },
 		});
 		expect(azure["openai-completions"]["chat:deepseek-v4-pro"]).toEqual(deepseek);
+		const anthropic = JSON.parse(snapshot[3]) as Record<string, Record<string, unknown>>;
+		expect(anthropic["anthropic-messages"]["chat:claude-fable-5-2"]).toMatchObject({
+			compat: {
+				supportsStrictMode: true,
+				allowedFallbackModels: [
+					{
+						provider: "anthropic",
+						model: "claude-opus-5",
+						cost: { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 },
+					},
+				],
+			},
+		});
+		expect(anthropic["anthropic-messages"]).not.toHaveProperty("chat:claude-opus-5");
 
 		const existing = { ...getForkImageModels("openai-codex")[0], name: "Existing image", custom: true };
 		writeFileSync(path, JSON.stringify({ ...catalog, "openai-codex": [...catalog["openai-codex"], existing] }));

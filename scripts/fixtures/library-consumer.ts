@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { Agent, type AgentEvent, type AgentTool } from "@earendil-works/pi-agent-core";
-import { createModels, Type } from "@earendil-works/pi-ai";
+import { createModels } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import { obj, str } from "@earendil-works/pi-schema";
 
 const faux = fauxProvider();
 faux.setResponses([
@@ -10,7 +11,7 @@ faux.setResponses([
 ]);
 const models = createModels();
 models.setProvider(faux.provider);
-const parameters = Type.Object({ text: Type.String() });
+const parameters = obj({ text: str() });
 let executions = 0;
 const tool: AgentTool<typeof parameters> = {
 	name: "echo",

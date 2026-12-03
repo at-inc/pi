@@ -34,6 +34,7 @@ export interface ForkModelData {
 	supportsFastMode?: unknown;
 	contextWindow?: unknown;
 	cost?: unknown;
+	compat?: unknown;
 }
 
 function isVersionAtLeast(version: RegExpMatchArray | null, major: number, minor: number): boolean {
@@ -55,6 +56,19 @@ export function applyForkModelMetadata(model: ForkModelData): void {
 		const version = model.id.replace(/-\d{8}$/, "").match(/^claude-opus-(\d+)(?:[.-](\d+))?(?:-|$)/);
 		model.supportsFastMode =
 			isVersionAtLeast(version, 4, 6) || /^claude-(?:fable|mythos)-5[.-]2(?:-\d{8})?$/.test(model.id);
+		if (model.id === "claude-fable-5-2") {
+			const existing = model.compat;
+			model.compat = {
+				...(typeof existing === "object" && existing !== null && !Array.isArray(existing) ? existing : {}),
+				allowedFallbackModels: [
+					{
+						provider: "anthropic",
+						model: "claude-opus-5",
+						cost: { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 },
+					},
+				],
+			};
+		}
 	}
 
 	const responseApi =
