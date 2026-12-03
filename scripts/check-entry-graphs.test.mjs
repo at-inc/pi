@@ -15,6 +15,8 @@ async function check(t, target, utilities) {
 			exports: { "./models": "./dist/models.js", "./utils/*": target },
 		}),
 		"packages/ai/src/models.ts": "export {};\n",
+		"packages/mcp/package.json": JSON.stringify({ exports: { ".": "./dist/index.js" } }),
+		"packages/mcp/src/index.ts": "export {};\n",
 		"packages/codemode/package.json": JSON.stringify({
 			exports: { ".": "./dist/index.js", "./portable": "./dist/portable.js", "./cloudflare": "./dist/cloudflare.js" },
 		}),
@@ -22,11 +24,19 @@ async function check(t, target, utilities) {
 		"packages/codemode/src/portable.ts": "export {};\n",
 		"packages/codemode/src/cloudflare.ts": "export {};\n",
 		"packages/durable/package.json": JSON.stringify({
-			exports: { ".": "./dist/index.js", "./tools": "./dist/tools.js", "./images/fit": "./dist/images/fit.js" },
+			exports: {
+				".": "./dist/index.js",
+				"./tools": "./dist/tools.js",
+				"./images/fit": "./dist/images/fit.js",
+				"./images/pi-images": "./dist/images/pi-images/index.js",
+				"./images/pi-images/cloudflare": "./dist/images/pi-images/cloudflare.js",
+			},
 		}),
 		"packages/durable/src/index.ts": "export {};\n",
 		"packages/durable/src/tools.ts": "export {};\n",
 		"packages/durable/src/images/fit.ts": "export {};\n",
+		"packages/durable/src/images/pi-images/index.ts": "export {};\n",
+		"packages/durable/src/images/pi-images/cloudflare.ts": "export {};\n",
 		...Object.fromEntries(utilities.map((name) => [`packages/ai/src/utils/${name}.ts`, "export {};\n"])),
 	};
 	for (const [path, content] of Object.entries(files)) {

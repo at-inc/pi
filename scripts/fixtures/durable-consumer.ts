@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
-import { createModels, Type } from "@earendil-works/pi-ai";
+import { createModels } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import {
 	AssistantEntry,
@@ -19,6 +19,7 @@ import {
 	ToolResultEntry,
 } from "@earendil-works/pi-durable";
 import { openNodeJsonlStorage } from "@earendil-works/pi-durable/storage/jsonl/node";
+import { obj, str } from "@earendil-works/pi-schema";
 
 const context = withAbortSignal(AbortSignal.timeout(30_000), BACKGROUND_CONTEXT);
 const summary = "## Goal\nVerify the beta SDK.\n## Progress\nEcho returned beta-smoke before the storage reopened.";
@@ -34,7 +35,11 @@ faux.setResponses([
 	({ messages }) => {
 		const result = messages.findLast((message) => message.role === "toolResult");
 		assert.ok(result?.role === "toolResult");
-		assert.equal(result.isError, false);
+		assert.equal(
+			result.isError,
+			false,
+			result.content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n"),
+		);
 		assert.deepEqual(result.content, [{ type: "text", text: "beta-smoke" }]);
 		return fauxAssistantMessage("durable-beta-ok");
 	},
@@ -79,13 +84,13 @@ registry.install(
 			defineTool({
 				name: "echo",
 				description: "Return the supplied text",
-				parameters: Type.Object({ text: Type.String() }),
+				parameters: obj({ text: str() }),
 				replay: "safe",
 				async execute(args, api) {
-					assert.equal(api.models, models);
+					assert.deepEqual(api.models.getProviders(), models.getProviders());
 					assert.equal(api.models.getModel("faux", "faux-1")?.id, "faux-1");
 					executions++;
-					return { content: [{ type: "text", text: args.text }] };
+					return { output: [{ type: "text", text: args.text }] };
 				},
 			}),
 		],
@@ -119,7 +124,10 @@ try {
 	const input = { type: "input", content: "Echo beta-smoke, then answer.", requestId: "durable-beta-input" } as const;
 	const submission = await root.submit(input, context);
 	const settled = await submission.wait(context);
-	assert.ok(settled.status === "done" && settled.type === "input");
+	assert.ok(
+		settled.status === "done" && settled.type === "input",
+		new Error("Input did not complete", { cause: settled }),
+	);
 	const answer = await root.commit((tx) => tx.entry(AssistantEntry, settled.answer), context);
 	assert.deepEqual(answer?.model?.[0]?.content, [{ type: "text", text: "durable-beta-ok" }]);
 	assert.equal(executions, 1);

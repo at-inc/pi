@@ -2,11 +2,14 @@
 // One local object per conversation follows Durable's view once (`self.follow` of `observeConversation`), however many
 // people read it, across the harnesses the session's worker opens (a reload of the harness plugin replaces it); each
 // holder's `Transcript` reads that one. Read gives the view and older entries, Send the send
-// (through the harness's `submit`, the one way to start work), Stop the stop: the caller's ticks on the session.
+// (through the harness's `submit`, the one way to start work, with the caller as the input's author), Stop the stop:
+// the caller's ticks on the session.
 
 import {
 	BACKGROUND_CONTEXT,
 	type Context,
+	callerKey,
+	callerOf,
 	defineFacet,
 	type FollowObserver,
 	followSession,
@@ -55,9 +58,13 @@ export default defineFacet((host) => {
 	});
 	host.serve(
 		Transcript,
-		(_params, _principal, _admitted, self) => {
+		(_params, principal, _admitted, self) => {
 			const harness = self.registry(SessionHarness);
 			const facts = self.get(SessionFacts, {});
+			// Who sends through this object: its admitted caller, never what the page says.
+			const author = callerOf(principal);
+			// A request id is the caller's own: two writers who pick the same id both send.
+			const requests = `transcript:${callerKey(principal)}:`;
 			// The harness may still be opening when a call comes (a worker just started): the call waits for it, as long as
 			// its caller's context lets it, without following the conversation (Astra, round 2: Send alone holds no reader).
 			const open = async (ctx: Context): Promise<OpenHarness> => {
@@ -73,10 +80,8 @@ export default defineFacet((host) => {
 					query: { minEntryId?: number; maxEntryId?: number; order?: string; limit: number },
 					ctx: Context,
 				) => entriesOf(await open(ctx), query, ctx),
-				// The admission carries no identity, so the request id is scoped by itself alone: two writers who pick the
-				// same id send once. Clients choose random ids.
 				send: async ({ text, requestId }, ctx) => {
-					await (await open(ctx)).submit(undefined, { text, requestId: `transcript:${requestId}` }, ctx);
+					await (await open(ctx)).submit(undefined, { text, requestId: `${requests}${requestId}`, author }, ctx);
 					return null;
 				},
 				stop: async (ctx) => {
@@ -116,13 +121,15 @@ async function followAcross(
 	let observation: Attached | undefined;
 	let detached = false;
 	/**
-	 * Observes the conversation on `open`. Its calls are held until `release`: an attachment that loses to a later
-	 * harness never gives one, not even those that came while it attached (Astra, round 3 of this change); after
-	 * `release`, each is given while `open` is the harness followed.
+	 * Observes the conversation on `open`: its first view, handed on once, and the observation. Its calls are held until
+	 * `release`: an attachment that loses to a later harness never gives one, not even those that came while it attached
+	 * (Astra, round 3 of this change); after `release`, each is given while `open` is the harness followed. Only
+	 * Durable's detach is kept, never its observation: Durable keeps the observer below, and with it this scope, for the
+	 * observation's life, which would keep the first view (ERNDL-1289).
 	 */
-	const observe = async (open: OpenHarness): Promise<Attached> => {
+	const observe = async (open: OpenHarness): Promise<Observed> => {
 		let held: (() => void)[] | undefined = [];
-		const attached = await open.durable.observeConversation(
+		const { value, detach } = await open.durable.observeConversation(
 			id,
 			{
 				advance: (call, ctx) => {
@@ -139,15 +146,17 @@ async function followAcross(
 			context,
 		);
 		return {
-			value: attached.value,
-			detach: () => {
-				held = undefined;
-				attached.detach();
-			},
-			release: () => {
-				const calls = held ?? [];
-				held = undefined;
-				for (const give of calls) give();
+			value,
+			attached: {
+				detach: () => {
+					held = undefined;
+					detach();
+				},
+				release: () => {
+					const calls = held ?? [];
+					held = undefined;
+					for (const give of calls) give();
+				},
 			},
 		};
 	};
@@ -159,25 +168,32 @@ async function followAcross(
 	};
 	try {
 		// The first harness observed while it is the one given: one replaced while it attached (it failed or not) is let
-		// go of, and the one given now is observed instead (Astra, round 2 of this change).
-		let first: Attached;
+		// go of, and the one given now is observed instead (Astra, round 2 of this change). Each attempt's view stays in
+		// its iteration: one let go of is not kept while the loop waits for the next harness (ERNDL-1289 round 1).
+		let firstValue: ConversationView;
 		for (;;) {
+			// Declared before the wait: the suspended function keeps a binding's last value until its declaration runs
+			// again, so one declared after it would keep the view let go of while the loop waits.
+			let observed: Observed;
 			const given = await until(harness, (value) => value !== undefined, context);
 			if (given === undefined) throw new Error("transcript: no harness");
 			followed = given;
 			try {
-				first = await observe(given);
+				observed = await observe(given);
 			} catch (error) {
 				if (harness.value === given) throw error;
 				followed = undefined;
 				continue;
 			}
-			observation = first;
-			if (harness.value === given) break;
+			observation = observed.attached;
+			if (harness.value === given) {
+				firstValue = observed.value;
+				// Given before the attachment resolves: Chord applies them on its value (`FollowAttach`).
+				observed.attached.release();
+				break;
+			}
 			letGo();
 		}
-		// Given before the attachment resolves: Chord applies them on its value (`FollowAttach`).
-		first.release();
 		// The watch calls one at a time, in the order the harnesses came.
 		watch.start(async (call) => {
 			const next = call.kind === "value" ? call.value : undefined;
@@ -186,26 +202,26 @@ async function followAcross(
 			letGo();
 			if (next === undefined) return;
 			followed = next;
-			let attached: Attached;
+			let observed: Observed;
 			try {
-				attached = await observe(next);
+				observed = await observe(next);
 			} catch (error) {
 				followed = undefined;
 				// Replaced meanwhile: its successor's call follows; the one given failed: so does the follow.
 				if (!detached && harness.value === next) observer.end({ kind: "failed", error });
 				return;
 			}
-			observation = attached;
+			observation = observed.attached;
 			// Replaced (or let go of) while it attached: it neither publishes nor reports (Astra, round 2 of this change).
 			if (detached || harness.value !== next) return letGo();
 			// The view is plain JSON (Durable's own calls carry it in their ops); typed readonly, as Durable keeps it.
-			const replaced = attached.value as unknown as JsonValue;
-			observer.advance({ kind: "value", value: attached.value, ops: [["r", replaced]], retired: false }, context);
+			const replaced = observed.value as unknown as JsonValue;
+			observer.advance({ kind: "value", value: observed.value, ops: [["r", replaced]], retired: false }, context);
 			// What the observation gave while it attached starts from its value (Durable's `Observer`).
-			attached.release();
+			observed.attached.release();
 		});
 		return {
-			value: first.value,
+			value: firstValue,
 			detach: () => {
 				detached = true;
 				letGo();
@@ -221,8 +237,11 @@ async function followAcross(
 	}
 }
 
-/** An observation of the conversation, its calls held until `release`. */
-type Attached = { readonly value: ConversationView; detach(): void; release(): void };
+/** An observation of the conversation, its calls held until `release`; it keeps no view. */
+type Attached = { readonly detach: () => void; readonly release: () => void };
+
+/** An observation as it attached: its first view, handed on once, and the observation. */
+type Observed = { readonly value: ConversationView; readonly attached: Attached };
 
 /** Stops `watch`; a stop that fails is reported, since nothing awaits it. */
 function stop(watch: { stop(): Promise<unknown> }): void {

@@ -32,7 +32,7 @@ const directory = join(root, "consumer");
 const packageAliases = Object.fromEntries(packages.map((pkg) => [pkg.alias, pkg.name]));
 const packageNames = packages.map((pkg) => pkg.alias);
 const devDependencies = Object.fromEntries(
-	["typescript", "@types/node"].map((name) => [
+	["typescript", "@types/node", "@earendil-works/pi-schema", "esbuild", "react", "ws"].map((name) => [
 		name,
 		JSON.parse(readFileSync(join(repo, "node_modules", name, "package.json"), "utf8")).version,
 	]),
@@ -88,6 +88,7 @@ try {
 		});
 	}
 	const imports = [];
+	const workerImports = [];
 	for (const pkg of packages) {
 		const { manifest, runtimeSpecifiers } = verifyPackageFiles({
 			directory,
@@ -95,12 +96,15 @@ try {
 			expectedName: pkg.name,
 			version,
 		});
-		imports.push(
-			...runtimeSpecifiers.map(
-				(specifier) =>
+		for (const specifier of runtimeSpecifiers) {
+			if (specifier.endsWith("/cloudflare")) {
+				workerImports.push(`import * as entry${workerImports.length} from ${JSON.stringify(specifier)};`);
+			} else {
+				imports.push(
 					`import ${JSON.stringify(specifier)}${specifier.endsWith(".json") ? ' with { type: "json" }' : ""};`,
-			),
-		);
+				);
+			}
+		}
 		if (pkg.name === "@at-inc/pi-durable") {
 			assert.equal(manifest.dependencies["@earendil-works/chord"], `npm:@at-inc/chord@${version}`);
 			assert.equal(manifest.dependencies["@at-inc/pi-ai"], version);
@@ -191,6 +195,24 @@ try {
 		if (process.env[key]) env[key] = process.env[key];
 	}
 	execFileSync(process.execPath, ["exports.mjs"], { cwd: directory, env, stdio: "inherit", timeout: 45_000 });
+	writeFileSync(
+		join(directory, "worker.mjs"),
+		`${workerImports.join("\n")}\nexport default { fetch() { return Response.json([${workerImports.map((_, index) => `Object.keys(entry${index})`).join(",")}]); } };\n`,
+	);
+	writeFileSync(
+		join(directory, "wrangler.json"),
+		`${JSON.stringify({
+			name: "pi-durable-consumer-smoke",
+			main: "worker.mjs",
+			compatibility_date: "2026-10-01",
+			compatibility_flags: ["nodejs_compat"],
+		})}\n`,
+	);
+	execFileSync(
+		process.execPath,
+		[join(repo, "node_modules/wrangler/bin/wrangler.js"), "deploy", "--dry-run", "--outdir", join(root, "worker-build")],
+		{ cwd: directory, env, stdio: "inherit", timeout: 120_000 },
+	);
 	for (const runtime of [process.execPath, "bun"]) {
 		execFileSync(runtime, ["smoke.ts"], { cwd: directory, env, stdio: "inherit", timeout: 45_000 });
 	}

@@ -165,7 +165,13 @@ describe("fork chat model fallbacks", () => {
 				supportsMidConvoToolChanges: true,
 				supportsStrictTools: true,
 			});
-			expect(fallback.compat?.allowedFallbackModels).toBeUndefined();
+			expect(fallback.compat?.allowedFallbackModels).toEqual([
+				{
+					provider: "anthropic",
+					model: "claude-opus-5",
+					cost: { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 },
+				},
+			]);
 		} else {
 			expect(fallback.baseUrl).toBe("https://openrouter.ai/api");
 			expect(fallback.supportsFastMode).toBeUndefined();
@@ -183,7 +189,7 @@ describe("fork chat model fallbacks", () => {
 			...fallback,
 			name: "Updated upstream Fable",
 			cost: { ...fallback.cost, input: 9 },
-			compat: { supportsMidConvoEffort: true, supportsStrictTools: false },
+			compat: { ...fallback.compat, supportsMidConvoEffort: true, supportsStrictTools: false },
 			custom: { preserve: true },
 		};
 		const { root, catalogPath, dataPath } = fixture([supplied], provider);
@@ -221,7 +227,9 @@ describe("fork chat model fallbacks", () => {
 		]);
 		expect(data["anthropic-messages"]["chat:claude-fable-5-2"]).toEqual(fable);
 		expect(data["anthropic-messages"]["chat:claude-mythos-5-2"]).toEqual(mythos);
-		expect(mythos).toEqual({ ...fable, id: "claude-mythos-5-2", name: "Claude Mythos 5.2" });
+		const { allowedFallbackModels, ...sharedCompat } = fable.compat!;
+		expect(allowedFallbackModels).toHaveLength(1);
+		expect(mythos).toEqual({ ...fable, id: "claude-mythos-5-2", name: "Claude Mythos 5.2", compat: sharedCompat });
 		expect(fable).toMatchObject({
 			cost: { input: 8, output: 40, cacheRead: 0.2, cacheWrite: 10 },
 			contextWindow: 1000000,

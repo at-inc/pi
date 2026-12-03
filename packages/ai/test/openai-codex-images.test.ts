@@ -231,7 +231,7 @@ describe("OpenAI Codex images", () => {
 	});
 
 	it("registers ChatGPT before OpenRouter in the built-in image inventory", () => {
-		expect(builtinImagesProviders().map((provider) => provider.id)).toEqual(["openai-codex", "openrouter"]);
+		expect(builtinImagesProviders().map((provider) => provider.id)).toEqual(["openai-codex", "openrouter", "radius"]);
 	});
 
 	it("generates Codex images through the unified collection, image-only factory, and global compat API", async () => {

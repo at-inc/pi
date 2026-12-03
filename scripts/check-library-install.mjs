@@ -28,7 +28,7 @@ const directory = join(root, "consumer");
 const packageAliases = Object.fromEntries(packages.map((pkg) => [pkg.alias, pkg.name]));
 const packageNames = packages.map((pkg) => pkg.alias);
 const devDependencies = Object.fromEntries(
-	["typescript", "@types/node"].map((name) => [
+	["typescript", "@types/node", "@earendil-works/pi-schema"].map((name) => [
 		name,
 		JSON.parse(readFileSync(join(repo, "node_modules", name, "package.json"), "utf8")).version,
 	]),
