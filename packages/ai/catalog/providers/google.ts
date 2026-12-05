@@ -18,6 +18,7 @@ export default defineProvider({
 			api: "google-generative-ai",
 			baseUrl: "https://generativelanguage.googleapis.com/v1beta",
 			recordReasoning: false,
+			include: (source) => source.id !== "gemini-4-argon",
 			map: (model, aliasSource) => {
 				const target = GOOGLE_ALIAS_TARGETS[model.id];
 				const source = (target && sources.get(target)) || aliasSource;
