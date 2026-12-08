@@ -247,6 +247,8 @@ export function convertMessages<T extends GoogleApiType>(model: Model<T>, contex
 	// Gemini has no mid-conversation system messages; the leading prompt is sent as systemInstruction.
 	const conversation = withoutInitialSystemMessage(collapseSystemMessages(context).messages);
 	const contents: Content[] = [];
+	const supportsMigrationSignature =
+		model.api === "google-generative-ai" && (getGeminiMajorVersion(model.id) ?? 0) >= 3;
 	const normalizeToolCallId = (id: string): string => {
 		if (!requiresToolCallId(model.id)) return id;
 		return id.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 64);
@@ -284,6 +286,8 @@ export function convertMessages<T extends GoogleApiType>(model: Model<T>, contex
 			const parts: Part[] = [];
 			// Check if message is from same provider and model - only then keep thinking blocks
 			const isSameProviderAndModel = msg.provider === model.provider && msg.model === model.id;
+			let markFirstToolCall =
+				supportsMigrationSignature && (msg.provider !== model.provider || msg.api !== model.api);
 
 			for (const block of msg.content) {
 				if (block.type === "text") {
@@ -318,7 +322,10 @@ export function convertMessages<T extends GoogleApiType>(model: Model<T>, contex
 						});
 					}
 				} else if (block.type === "toolCall") {
-					const thoughtSignature = resolveThoughtSignature(isSameProviderAndModel, block.thoughtSignature);
+					const thoughtSignature =
+						resolveThoughtSignature(isSameProviderAndModel, block.thoughtSignature) ??
+						(markFirstToolCall ? "skip_thought_signature_validator" : undefined);
+					markFirstToolCall = false;
 					const part: Part = {
 						functionCall: {
 							name: block.name,
