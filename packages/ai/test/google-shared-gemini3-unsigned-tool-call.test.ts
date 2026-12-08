@@ -97,6 +97,22 @@ describe("google-shared convertMessages — Gemini 3 unsigned tool calls", () =>
 		expect(functionResponseIds).toEqual(["call_1", "call_2"]);
 	});
 
+	it.each([
+		["gemini-3-pro-preview", "google-generative-ai", "skip_thought_signature_validator"],
+		["gemini-4-neon", "google-generative-ai", "skip_thought_signature_validator"],
+		["gemini-2.5-flash", "google-generative-ai", undefined],
+		["gemini-3-pro-preview", "google-vertex", undefined],
+	] as const)("replays a parallel Codex tool batch on %s via %s", (id, api, signature) => {
+		const model = makeGemini3Model(api, api === "google-vertex" ? "google-vertex" : "google", id);
+		const context = makeContext({ api: "openai-codex-responses", provider: "openai-codex", id: "gpt-6.1-sol" });
+		const contents = convertMessages(model, normalizeContext(context));
+		const parts = contents.flatMap((content) => content.parts ?? []);
+		const functionCalls = parts.filter((part) => part.functionCall !== undefined);
+
+		expect(functionCalls.map((part) => part.thoughtSignature)).toEqual([signature, undefined]);
+		expect(parts.filter((part) => part.functionResponse !== undefined)).toHaveLength(2);
+	});
+
 	it("does not add skip_thought_signature_validator for unsigned Google Gen AI tool calls", () => {
 		const model = makeGemini3Model("google-generative-ai", "google");
 		const contents = convertMessages(model, normalizeContext(makeContext({ ...model, id: "other-model" })));
