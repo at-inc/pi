@@ -257,14 +257,14 @@ describe("fork chat model fallbacks", () => {
 	});
 
 	it.each(["openai", "azure", "openai-codex"])(
-		"hydrates missing %s GPT-6.2 models from the catalog definitions",
+		"hydrates missing %s GPT-6.2 and GPT-6.3 models from the catalog definitions",
 		(provider) => {
 			const fetch = vi.fn(() => {
 				throw new Error("Unexpected network request");
 			});
 			vi.stubGlobal("fetch", fetch);
 			const fallbacks = getForkOpenAiChatModelFallbacks(provider);
-			expect(fallbacks.map((model) => model.id)).toEqual(["gpt-6.2-astra", "gpt-6.2-sol"]);
+			expect(fallbacks.map((model) => model.id)).toEqual(["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol"]);
 			const { root, catalogPath, dataPath } = fixture([{ ...fallbacks[0], id: "existing-chat" }], provider);
 			hydrateModelCatalog(root, catalogPath);
 			validateGeneratedModelData(root);

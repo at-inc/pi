@@ -40,6 +40,7 @@ const SHORT_CONTEXT_CAPPED_MODEL_IDS = new Set([
 	"gpt-6.1-terra",
 	"gpt-6.2-astra",
 	"gpt-6.2-sol",
+	"gpt-6.3-astra",
 ]);
 const LONG_CONTEXT_PRICING_MODEL_IDS = new Set([...SHORT_CONTEXT_CAPPED_MODEL_IDS, "gpt-5.4-pro", "gpt-5.5-pro"]);
 
@@ -57,11 +58,14 @@ const NONE_REASONING_MODEL_IDS = new Set([
 	"gpt-6-sol",
 	"gpt-6-luna",
 ]);
-// Released 2026-11-17; models.dev does not list them yet. Both have a 1.05M context window and 128K output,
-// capped to the short-context pricing tier like the other GPT-6 models.
+// GPT-6.2 (released 2026-11-17) and GPT-6.3 Astra (released 2026-12-11); models.dev does not list them yet.
+// All have a 1.05M context window and 128K output, capped to the short-context pricing tier like the other
+// GPT-6 models. GPT-6.3 Astra also takes audio input, which pi does not send.
 // https://developers.openai.com/api/docs/models/gpt-6.2-astra
 // https://developers.openai.com/api/docs/models/gpt-6.2-sol
-const GPT_6_2_MODELS: Model<"openai-responses">[] = [
+// https://developers.openai.com/api/docs/models/gpt-6.3-astra
+const AUTHORED_GPT_6_MODELS: Model<"openai-responses">[] = [
+	{ id: "gpt-6.3-astra", name: "GPT-6.3 Astra" },
 	{ id: "gpt-6.2-astra", name: "GPT-6.2 Astra" },
 	{ id: "gpt-6.2-sol", name: "GPT-6.2 Sol" },
 ].map(
@@ -127,7 +131,7 @@ export default defineProvider({
 				include: (source) => !UNSUPPORTED_MODEL_IDS.has(source.id),
 				map: correctUpstream,
 			}),
-			GPT_6_2_MODELS,
+			AUTHORED_GPT_6_MODELS,
 		),
 	classifiers: () => CLASSIFIER_MODELS,
 	finalize: (model) => {
