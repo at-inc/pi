@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Added GPT-6.3 Astra (`gpt-6.3-astra`, $8/$40 per million input/output tokens) to the OpenAI, Azure OpenAI Responses, and OpenAI Codex providers until models.dev includes it. Like GPT-6.2 Astra it rejects reasoning effort `none`, caps the default context at 272K (the short-context price tier), and supports tool search, `additional_tools`, and mid-conversation effort.
+
 ## [1.8.0] - 2026-12-03
 
 ### Breaking Changes

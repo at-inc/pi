@@ -107,8 +107,8 @@ export function getForkChatModelFallbacks(provider: string): (Model<"anthropic-m
 	return [model, getClaude52Fallback(provider, "Fable"), getClaude52Fallback(provider, "Mythos")];
 }
 
-// pi.dev's published catalog predates GPT-6.2, so hydrated data gets these models from the local catalog definitions.
-const OPENAI_FALLBACK_MODEL_IDS = new Set(["gpt-6.2-astra", "gpt-6.2-sol"]);
+// pi.dev's published catalog predates GPT-6.2 and GPT-6.3, so hydrated data gets these models from the local catalog definitions.
+const OPENAI_FALLBACK_MODEL_IDS = new Set(["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.3-astra"]);
 
 export function getForkOpenAiChatModelFallbacks(provider: string): (Model<Api> & { type: "chat" })[] {
 	if (provider !== "openai" && provider !== "azure" && provider !== "openai-codex") return [];
