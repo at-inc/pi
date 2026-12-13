@@ -93,9 +93,12 @@ export function buildOpenRouterCatalog(
 		if (images.some((entry) => entry.id === model.id)) continue;
 		const output = modalities(model.architecture?.output_modalities);
 		if (!output.includes("image")) continue;
+		const servesImages = Boolean(model.endpoints?.includes("/api/v1/images"));
+		const servesChat = Boolean(model.endpoints?.includes("/api/v1/chat/completions"));
+		// Batch variants such as `google/gemini-nano-banana-2.1:batch` list only `/api/v1/batches`, which no image API calls.
+		if (model.endpoints && !servesImages && !servesChat) continue;
 		const input = modalities(model.architecture?.input_modalities);
-		const usesImagesEndpoint =
-			Boolean(model.endpoints?.includes("/api/v1/images")) && !model.endpoints?.includes("/api/v1/chat/completions");
+		const usesImagesEndpoint = servesImages && !servesChat;
 		images.push({
 			type: "image",
 			id: model.id,
