@@ -1896,6 +1896,7 @@ function mapStopReason(
 		case "end_turn":
 			return { stopReason: "stop" };
 		case "max_tokens":
+		case "model_context_window_exceeded":
 			return { stopReason: "length" };
 		case "tool_use":
 			return { stopReason: "toolUse" };

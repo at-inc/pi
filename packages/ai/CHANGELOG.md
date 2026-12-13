@@ -8,6 +8,7 @@
 
 ### Fixed
 
+- Anthropic responses that stop with `model_context_window_exceeded` now end as a `length` stop instead of failing with an unhandled stop reason.
 - The OpenRouter image catalog no longer lists batch-only variants such as `google/gemini-nano-banana-2.1:batch`. They serve only `/api/v1/batches`, but were catalogued as `openrouter-chat-images` models that call `/api/v1/chat/completions`.
 
 ## [1.10.0] - 2026-12-11

@@ -635,6 +635,38 @@ describe("Anthropic raw SSE parsing", () => {
 		expect(result.errorMessage).toBe(explanation);
 	});
 
+	it("maps a full context window to a length stop", async () => {
+		const model = getModel("anthropic", "claude-haiku-5-5");
+		const context = normalizeContext({
+			messages: [{ role: "user", content: "long request", timestamp: Date.now() }],
+		});
+		const usage = { input_tokens: 412, output_tokens: 3, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 };
+		const response = createSseResponse([
+			{
+				event: "message_start",
+				data: JSON.stringify({ type: "message_start", message: { id: "msg_context_window", usage } }),
+			},
+			{
+				event: "message_delta",
+				data: JSON.stringify({
+					type: "message_delta",
+					delta: { stop_reason: "model_context_window_exceeded" },
+					usage,
+				}),
+			},
+			{ event: "message_stop", data: JSON.stringify({ type: "message_stop" }) },
+		]);
+
+		const stream = streamAnthropic(model, context, {
+			client: createFakeAnthropicClient(response),
+		});
+		const result = await stream.result();
+
+		expect(result.stopReason).toBe("length");
+		expect(result.rawStopReason).toBe("model_context_window_exceeded");
+		expect(result.errorMessage).toBeUndefined();
+	});
+
 	it("preserves sensitive stop reasons with a descriptive error message", async () => {
 		const model = getModel("anthropic", "claude-haiku-5-5");
 		const context = normalizeContext({
