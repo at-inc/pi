@@ -207,7 +207,9 @@ describe("a model provider kind's failed login", () => {
 		// GitHub's answers only; the test's own requests stay real.
 		globalThis.fetch = async (input: string | URL | Request, init?: RequestInit) => {
 			const url = new URL(input instanceof Request ? input.url : input);
-			return url.hostname.endsWith("github.com") ? new Response("", { status: 200 }) : real(input, init);
+			return url.hostname === "github.com" || url.hostname.endsWith(".github.com")
+				? new Response("", { status: 200 })
+				: real(input, init);
 		};
 		try {
 			assert.deepEqual(await ending(async () => copilot), ["failedPiAi", [""]]);

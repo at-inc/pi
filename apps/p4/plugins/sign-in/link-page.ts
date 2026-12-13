@@ -14,8 +14,13 @@ import type { HttpResponse, HttpRoute } from "@earendil-works/p4/v1/server";
 import { People, type RefusalReason } from "@earendil-works/p4/v1/server";
 import { messages } from "./messages.ts";
 
+/** `value` as a script literal that can't end the inline `<script>` it is written into. */
+function scriptLiteral(value: unknown): string {
+	return JSON.stringify(value).replaceAll("<", "\\u003c");
+}
+
 /** The page's storage key, as script text. */
-const STORAGE = JSON.stringify(SIGN_IN_STORAGE);
+const STORAGE = scriptLiteral(SIGN_IN_STORAGE);
 
 /**
  * The owner link's page at `path`: its script (the response's nonce) posts the fragment's token there, keeps the
@@ -26,7 +31,7 @@ export function linkPage(path: string, nonce: string): string {
 		...prelude(path),
 		`const done = (answer) => { if (answer?.token) localStorage.setItem(${STORAGE}, answer.token);`,
 		"  if (answer?.open) { location.replace(answer.open); return; }",
-		`  status.textContent = ${JSON.stringify(messages("linkUsed"))}; still(answer); };`,
+		`  status.textContent = ${scriptLiteral(messages("linkUsed"))}; still(answer); };`,
 		"post({ token }).then(done);",
 	]);
 }
@@ -54,9 +59,9 @@ export function inviteLinkPage(path: string, nonce: string): string {
 		"  if (answer?.open) { location.replace(answer.open); return; }",
 		"  if (answer?.ask) { status.hidden = true; form.hidden = false; name.value = answer.ask.note; name.focus();",
 		"    form.querySelector('button').disabled = false; return; }",
-		`  const refusals = ${JSON.stringify(refusals())};`,
+		`  const refusals = ${scriptLiteral(refusals())};`,
 		"  form.hidden = true; status.hidden = false;",
-		`  status.textContent = refusals[answer?.refused] ?? ${JSON.stringify(messages("linkFailed"))}; still(answer); };`,
+		`  status.textContent = refusals[answer?.refused] ?? ${scriptLiteral(messages("linkFailed"))}; still(answer); };`,
 		"form.addEventListener('submit', (event) => { event.preventDefault();",
 		"  const typed = name.value.trim(); if (typed === '') return;",
 		"  form.querySelector('button').disabled = true; post({ token, name: typed }).then(done); });",
@@ -176,7 +181,7 @@ function prelude(path: string): string[] {
 		"  document.getElementById('who').textContent = answer.signedIn;",
 		"  document.getElementById('address').textContent = location.host;",
 		"  document.getElementById('still').hidden = false; };",
-		`const post = (body) => fetch(${JSON.stringify(path)}, { method: 'POST', headers, body: JSON.stringify(body) })`,
+		`const post = (body) => fetch(${scriptLiteral(path)}, { method: 'POST', headers, body: JSON.stringify(body) })`,
 		// A refusal is a 403 that may say why (an invite's reason): read as JSON when it is.
 		"  .then((r) => r.ok || r.status === 403 ? r.json().catch(() => undefined) : undefined, () => undefined);",
 	];

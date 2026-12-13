@@ -39,7 +39,11 @@ let nextId = 0;
 const pending = new Map();
 socket.onmessage = (event) => {
 	const message = JSON.parse(event.data);
-	pending.get(message.id)?.(message);
+	if (typeof message.id !== "number") return;
+	const settle = pending.get(message.id);
+	if (typeof settle !== "function") return;
+	pending.delete(message.id);
+	settle(message);
 };
 const send = (method, params) =>
 	new Promise((resolve, reject) => {

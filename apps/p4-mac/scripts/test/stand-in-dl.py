@@ -26,8 +26,17 @@ import urllib.parse
 ROOT = sys.argv[1]
 
 
+def inside(name):
+    # Request paths name files under ROOT only.
+    root = os.path.realpath(ROOT)
+    path = os.path.realpath(os.path.join(root, name))
+    if os.path.commonpath([root, path]) != root:
+        raise ValueError("path outside the stand-in root: %r" % name)
+    return path
+
+
 def read(name, default=None):
-    path = os.path.join(ROOT, name)
+    path = inside(name)
     return open(path, "rb").read() if os.path.exists(path) else default
 
 
@@ -54,7 +63,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.answer(200, {"value": "token-%d" % count})
         name = url.path.lstrip("/")
         body = read(name + ".serve", read(name))
-        if body is None or os.path.isdir(os.path.join(ROOT, name)):
+        if body is None or os.path.isdir(inside(name)):
             return self.answer(404, {"error": "Not found"})
         self.answer(200, body)
 
@@ -71,8 +80,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.answer(status, b"unavailable")
         if hashlib.sha256(body).hexdigest() != self.headers["x-content-sha256"]:
             return self.answer(400, {"error": "sha256"})
-        os.makedirs(os.path.dirname(os.path.join(ROOT, name)), exist_ok=True)
-        open(os.path.join(ROOT, name), "wb").write(body)
+        target = inside(name)
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        open(target, "wb").write(body)
         if not name.endswith(".xml"):
             return self.answer(201, {"file": file})
         sha = (read("winner") or urllib.parse.parse_qs(url.query)["sha"][0].encode()).decode().strip()

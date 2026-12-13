@@ -122,7 +122,7 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "a refused sign-in names the methods the host offers",
 		file: `${S}/problems.ts`,
-		find: 'if (denied !== null) return messages.message("signInRefused", denied[1]!.split(",").join(", "));',
+		find: 'if (methods !== undefined) return messages.message("signInRefused", methods.split(",").join(", "));',
 		replace: "",
 		tests: TESTER,
 		fails: "the host refused the sign-in",

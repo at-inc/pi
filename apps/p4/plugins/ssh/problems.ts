@@ -22,10 +22,16 @@ function messageOf(error: unknown, text: string): MessageData {
 		: undefined;
 	if (own !== undefined) return own;
 	if (error instanceof MasterBackgrounded) return messages.message("backgrounded");
-	const denied = /Permission denied \(([^)]*)\)/.exec(text);
-	if (denied !== null) return messages.message("signInRefused", denied[1]!.split(",").join(", "));
-	if (/IDENTIFICATION HAS CHANGED|host key of .* changed/i.test(text)) return messages.message("hostKeyChanged");
-	if (/Host key verification failed|not trusted yet|No .* host key is known/i.test(text))
+	const methods = deniedMethods(text);
+	if (methods !== undefined) return messages.message("signInRefused", methods.split(",").join(", "));
+	const lower = text.toLowerCase();
+	if (lower.includes("identification has changed") || inOrder(lower, "host key of ", " changed"))
+		return messages.message("hostKeyChanged");
+	if (
+		lower.includes("host key verification failed") ||
+		lower.includes("not trusted yet") ||
+		inOrder(lower, "no ", " host key is known")
+	)
 		return messages.message("hostKeyUnknown");
 	if (/Could not resolve hostname|nodename nor servname|Name or service not known/i.test(text))
 		return messages.message("noSuchHost");
@@ -35,4 +41,19 @@ function messageOf(error: unknown, text: string): MessageData {
 	if (daemon !== null) return messages.message("noDaemon", daemon[1]!);
 	if (/ssh-agent is not available/.test(text)) return messages.message("noAgent");
 	return messages.message("connectFailed");
+}
+
+/** The methods in ssh's `Permission denied (…)`, found by index so a long message costs linear time. */
+function deniedMethods(text: string): string | undefined {
+	const start = text.indexOf("Permission denied (");
+	if (start === -1) return undefined;
+	const from = start + "Permission denied (".length;
+	const end = text.indexOf(")", from);
+	return end === -1 ? undefined : text.slice(from, end);
+}
+
+/** Whether `first` occurs in `text` with `then` somewhere after it. */
+function inOrder(text: string, first: string, then: string): boolean {
+	const at = text.indexOf(first);
+	return at !== -1 && text.indexOf(then, at + first.length) !== -1;
 }
