@@ -1,95 +1,104 @@
 // A built-in model provider kind on the server (`serveBuiltInKind`): the kind's object over the model providers' store
-// (`info` from its row and its account, `authorize` under Use, `signInAgain` under Manage) and its hooks: `making`
-// adopts the maker's own finished sign-in of the kind's flow and stores its credential before the commit that makes
-// the thing; `deleted` removes the row (a refused make, the last unlink). A thing learns what it is from its attempt's
-// flow, never from a data field: each kind's hooks close over its pi-ai provider's id, the provider
-// itself loaded where it is used (the store, the account).
+// (`info` from its row and its account, `source` from its row and whether its variable is followed now, `authorize`
+// under Use, `signInAgain` under Manage) and its hooks: `making` has the store keep the maker's own finished sign-in
+// through Auth before the make commits. Each kind requires its own sign-in flow and fixes its pi-ai provider's id;
+// the provider itself is loaded where it is used (the store, the account).
 
 import {
-	type Ctx,
 	type FacetHost,
 	invalid,
 	type P4Principal,
+	type PersonId,
 	type Reference,
 	type Self,
 	type Watchable,
 } from "@earendil-works/p4/v1";
+import { type FlowName, flowOf } from "@earendil-works/p4/v1/auth";
 import { thingServer } from "@earendil-works/p4/v1/server";
-import { CredentialSignIns, ModelProviderAccount, ModelProviderStore } from "./contract.server.ts";
-import type { BuiltInModelProvider, ModelProviderInfo } from "./contract.ts";
-import type { BuiltInProvider } from "./kinds.ts";
+import type { ModelProviderType } from "./contract.server.ts";
+import type { LoginSource, LoginSourceInfo, ModelProviderInfo } from "./contract.ts";
 import { messages } from "./messages.ts";
+import { ModelProviderAccount, type ModelProviderRow, ModelProviderStore } from "./own.server.ts";
+import type { BuiltInModelProvider } from "./own.ts";
 
 /** Who makes or signs in again: a person (a credential is a person's decision), by their id. */
-type By = { readonly kind: string; readonly person?: string };
+type By = { readonly kind: string; readonly person?: PersonId };
 
-/** Serves built-in model provider kind `Kind`, of pi-ai's provider `provider` (its flow is named as the kind). */
+/** Serves built-in model provider kind `Kind`, of pi-ai's provider `type` (its flow is named as the kind). */
 export function serveBuiltInKind(
 	host: FacetHost<P4Principal>,
 	Kind: BuiltInModelProvider,
-	provider: BuiltInProvider,
+	type: ModelProviderType,
 ): void {
+	// A model provider kind's flow is named as the kind.
+	const flow = flowOf(Kind);
 	thingServer(host, Kind, {
-		implement: ({ thing, caller, self }) => {
+		implement: ({ thing: provider, caller, self }) => {
 			const store = self.get(ModelProviderStore, {});
-			const account = self.get(ModelProviderAccount, { thing, provider: provider.id });
+			const account = self.get(ModelProviderAccount, { provider, providerType: type.providerType });
+			const row = self.liveQuery(store.rows.one, { provider }, { first: 1 });
 			return {
-				info: infoOf(self, store, account, thing, provider),
-				authorize: (_args, ctx) => store.authorize({ thing }, ctx),
+				info: infoOf(self, row, account, type),
+				// A thing whose row is gone (removed with it a moment ago) has no source left: its stored one.
+				source: self.derive([row, store.notFollowed], ([{ rows }, notFollowed]) =>
+					sourceInfo(rows[0]?.source ?? STORED, notFollowed),
+				),
+				authorize: (_args, ctx) => store.authorize({ provider }, ctx),
 				signInAgain: async ({ attempt }, ctx) => {
-					const credential = await adopted(Kind.name, caller, attempt, ctx);
-					await store.replace({ thing, provider: provider.id, credential }, ctx);
+					// A person's own sign-in comes with no source: its credential is used as stored from now on.
+					await store.replace(
+						{ provider, providerType: type.providerType, person: personOf(caller, flow), flow, attempt },
+						ctx,
+					);
 					return null;
 				},
 			};
 		},
-		/** The maker's own finished sign-in, once: its credential stored before the commit that makes the thing. */
-		making: async ({ thing, input, by }, ctx) => {
-			const credential = await adopted(Kind.name, by, input.attempt, ctx);
-			await (await ctx.get(ModelProviderStore, {})).create({ thing, provider: provider.id, credential }, ctx);
+		/** Keeps the maker's own finished sign-in before the make commits. */
+		making: async ({ thing: provider, input, by }, ctx) => {
+			const person = personOf(by, flow);
+			const store = await ctx.get(ModelProviderStore, {});
+			await store.create({ provider, providerType: type.providerType, person, flow, attempt: input.attempt }, ctx);
 		},
-		/** Its credential goes with it (a refused make, the last unlink). `remove` is safe to repeat. */
-		deleted: async (thing, ctx) => {
-			await (await ctx.get(ModelProviderStore, {})).remove({ thing }, ctx);
+		/** Removes Provider-owned metadata; the credential follows the Thing's lifecycle. */
+		deleted: async (provider, ctx) => {
+			await (await ctx.get(ModelProviderStore, {})).remove({ provider }, ctx);
 		},
 	});
 }
 
-/**
- * The credential of person `by`'s own finished sign-in `attempt`, adopted (usable once): refused for anyone but a
- * person, and for a sign-in of another flow than `flow` (the kind's own).
- */
-async function adopted(flow: string, by: By, attempt: string, ctx: Ctx<P4Principal>): Promise<unknown> {
+/** Only a person makes a model provider or signs in to it again. */
+function personOf(by: By, flow: FlowName): PersonId {
 	if (by.kind !== "person" || by.person === undefined) {
 		throw invalid("args", `providers: a person signs in to ${flow}`, { message: messages.message("noAttempt") });
 	}
-	const own = await ctx.get(CredentialSignIns, { person: by.person });
-	const found = await own.adopt({ attempt }, ctx);
-	if (found.flow !== flow) {
-		throw invalid("args", `providers: a ${found.flow} sign-in can't sign in to ${flow}`, {
-			message: messages.message("otherFlow"),
-		});
-	}
-	return found.credential;
+	return by.person;
+}
+
+/** The source of a model provider with no row. */
+const STORED: LoginSource = { kind: "stored" };
+
+/** `source` as everyone let in sees it: a variable's with whether it is followed now (none of `notFollowed`). */
+function sourceInfo(source: LoginSource, notFollowed: readonly string[]): LoginSourceInfo {
+	if (source.kind === "stored") return source;
+	return { ...source, followed: !notFollowed.includes(source.variable) };
 }
 
 /**
- * Model provider `thing`'s `info`: its row (how it signed in, whether its last refresh worked) and its account's
+ * A model provider's `info`: its row (`row`: how it signed in, whether it needs sign-in again) and its account's
  * models (`ModelProviderAccount`, shared by every holder).
  */
 function infoOf(
 	self: Self<P4Principal>,
-	store: Reference<typeof ModelProviderStore>,
+	row: Watchable<{ readonly rows: readonly ModelProviderRow[] }>,
 	account: Reference<typeof ModelProviderAccount>,
-	thing: string,
-	provider: BuiltInProvider,
+	type: ModelProviderType,
 ): Watchable<ModelProviderInfo> {
-	const row = self.liveQuery(store.rows.one, { thing }, { first: 1 });
 	return self.derive([row, account.account], ([{ rows }, now]): ModelProviderInfo => {
 		const found = rows[0];
 		return {
-			provider: provider.id,
-			providerName: provider.name,
+			providerType: type.providerType,
+			providerName: type.name,
 			method: found?.method ?? "api_key",
 			// A thing whose row is gone (removed with it a moment ago) can be signed in to again only.
 			status: found?.status ?? "signInAgain",

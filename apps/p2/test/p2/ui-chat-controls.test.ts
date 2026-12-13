@@ -13,7 +13,8 @@ import { type Fixture, holdWith, jsString, poll, startFixture, until } from "./h
 const input = (selector: string, value: string) =>
 	`(()=>{const e=document.querySelector(${jsString(selector)});Object.getOwnPropertyDescriptor(e.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype,'value').set.call(e,${jsString(value)});e.dispatchEvent(new Event('input',{bubbles:true}));})()`;
 /** The draft as the composer keeps it for the tab. */
-const DRAFT = `JSON.parse(sessionStorage.getItem('p2-draft') ?? '{"text":""}').text`;
+// The tab's saved drafts by conversation; these tests type on one screen.
+const DRAFT = `(Object.values(JSON.parse(sessionStorage.getItem('p2-drafts') ?? '{}'))[0] ?? '')`;
 describe("chat control parity", { skip: !browserTests }, () => {
 	let fixture: Fixture, browser: Browser, id: string;
 	before(async () => {

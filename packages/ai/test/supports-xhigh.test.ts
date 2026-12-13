@@ -114,83 +114,23 @@ describe("getSupportedThinkingLevels", () => {
 		},
 	);
 
-	it("includes xhigh and max but not off or minimal for OpenAI GPT-6 Astra", () => {
-		const model = getModel("openai", "gpt-6-astra");
-		expect(model).toBeDefined();
-		expect(model).toMatchObject({
-			id: "gpt-6-astra",
-			name: "GPT-6 Astra",
-			contextWindow: 272000,
-			maxTokens: 128000,
-			cost: {
-				input: 10,
-				output: 50,
-				cacheRead: 1,
-				cacheWrite: 12.5,
-				tiers: [
-					{
-						inputTokensAbove: 272000,
-						input: 20,
-						output: 75,
-						cacheRead: 2,
-						cacheWrite: 25,
-					},
-				],
-			},
-			thinkingLevelMap: {
-				off: null,
-				minimal: null,
-				xhigh: "xhigh",
-				max: "max",
-			},
-			compat: {
-				supportsToolSearch: true,
-				supportsAdditionalTools: true,
-				supportsExplicitPromptCacheMode: true,
-			},
-		});
-		expect(getSupportedThinkingLevels(model!)).toEqual(["low", "medium", "high", "xhigh", "max"]);
-		const azureModel = getModel("azure", "gpt-6-astra");
-		expect(azureModel?.contextWindow).toBe(1050000);
-		expect(getSupportedThinkingLevels(azureModel!)).toEqual(["low", "medium", "high", "xhigh", "max"]);
-	});
-
-	it("includes xhigh and max but not off or minimal for openai-codex GPT-6 Astra", () => {
-		const model = getModel("openai-codex", "gpt-6-astra");
-		expect(model).toBeDefined();
-		expect(model).toMatchObject({
-			id: "gpt-6-astra",
-			name: "GPT-6 Astra",
-			contextWindow: 272000,
-			maxTokens: 128000,
-			thinkingLevelMap: {
-				off: null,
-				minimal: null,
-				xhigh: "xhigh",
-				max: "max",
-			},
-			compat: {
-				supportsToolSearch: true,
-				supportsAdditionalTools: true,
-			},
-		});
-		expect(getSupportedThinkingLevels(model!)).toEqual(["low", "medium", "high", "xhigh", "max"]);
-	});
-
-	// OpenAI and Codex reject reasoning.effort "none" for GPT-6.1 Sol and GPT-6.2.
-	it.each(["gpt-6.1-sol", "gpt-6.2-astra", "gpt-6.2-sol"] as const)("does not support off for %s", (modelId) => {
-		const expected = {
-			openai: ["low", "medium", "high", "xhigh", "max"],
-			azure: ["low", "medium", "high", "xhigh", "max"],
-			"openai-codex": ["minimal", "low", "medium", "high", "xhigh", "max"],
-		} as const;
-		for (const [provider, levels] of Object.entries(expected)) {
-			const model = getModel(provider as keyof typeof expected, modelId);
-			expect(model).toBeDefined();
-			expect(getSupportedThinkingLevels(model!)).toEqual(levels);
-			expect(model!.thinkingLevelMap?.off).toBeNull();
-		}
-	});
+	// OpenAI and Codex reject reasoning.effort "none" for GPT-6.1 Sol, GPT-6.2, and GPT-6.3 Astra.
+	it.each(["gpt-6.1-sol", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.3-astra"] as const)(
+		"does not support off for %s",
+		(modelId) => {
+			const expected = {
+				openai: ["low", "medium", "high", "xhigh", "max"],
+				azure: ["low", "medium", "high", "xhigh", "max"],
+				"openai-codex": ["minimal", "low", "medium", "high", "xhigh", "max"],
+			} as const;
+			for (const [provider, levels] of Object.entries(expected)) {
+				const model = getModel(provider as keyof typeof expected, modelId);
+				expect(model).toBeDefined();
+				expect(getSupportedThinkingLevels(model!)).toEqual(levels);
+				expect(model!.thinkingLevelMap?.off).toBeNull();
+			}
+		},
+	);
 
 	// OpenAI's model docs: the API rejects reasoning.effort "none" for GPT-6.2 Astra and Sol and GPT-6.3 Astra.
 	it.each(["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.3-astra"] as const)(

@@ -1,5 +1,5 @@
 // Hosts for apps: creating a host, facets, factories, admissions, natives, references and the ctx of method handlers,
-// routines and their waiting helpers, revocation, presence and keep-alive counts, root scopes.
+// routines and their waiting helpers, revocation, presence and keep-alive counts, root scopes, time-ordered ids.
 
 export type { ActivityCounts } from "./activity.ts";
 export { type Admission, type Admit, type AdmitSelf, allow, deny } from "./admission.ts";
@@ -22,6 +22,7 @@ export {
 	type CommittedReload,
 	createHost,
 	type GetOptions,
+	type HoldOptions,
 	type Host,
 	type HostDeleteOptions,
 	type HostError,
@@ -48,7 +49,7 @@ export type {
 } from "./ordered-source.ts";
 export type { Presence } from "./presence.ts";
 export type { RefState } from "./ref-state.ts";
-export type { Reference } from "./reference.ts";
+export { followMembers, type Reference } from "./reference.ts";
 export type { RevokedBy } from "./revocation.ts";
 export type { RootOptions } from "./root.ts";
 export type { RouteHandle, RouteOptions } from "./route.ts";
@@ -56,3 +57,4 @@ export type { OnHandler, OnLiveHandler, OnNativeHandler, RoutineDeclarations } f
 export { sleep, untilAborted } from "./sleep.ts";
 export { sortedSplices } from "./sorted-splices.ts";
 export type { PluginFacet } from "./staging.ts";
+export { uuidv7 } from "./uuid.ts";

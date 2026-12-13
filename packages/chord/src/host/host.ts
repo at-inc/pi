@@ -18,7 +18,7 @@ import {
 	withoutAbortSignal,
 	withTelemetry,
 } from "../context/index.ts";
-import type { Address, Contract, HostKind, ParamsOf } from "../contracts/index.ts";
+import type { Address, Contract, FollowedName, HostKind, ParamsOf } from "../contracts/index.ts";
 import { contractData, joinKey, type Params } from "../contracts/internal.ts";
 import { ChordError, type FailureCause, type Principal, type PrincipalKeyFunction } from "../data/index.ts";
 import {
@@ -73,7 +73,7 @@ import type { Facet } from "./facet.ts";
 import { deleteFrom, HostDataGate, type HostDataSite, importInto } from "./host-data.ts";
 import { contributionOf } from "./members.ts";
 import type { CloseFailed } from "./native.ts";
-import { ChordObject, type Holder, type ReloadFate, type Removal, type Served } from "./object.ts";
+import { ChordObject, type Holder, type Removal, type Served } from "./object.ts";
 import { chainAttempts, OldWork } from "./old-work.ts";
 import { type Presence, References } from "./presence.ts";
 import { Binding, type CheckedParams, type Reference, type Target } from "./reference.ts";
@@ -183,7 +183,22 @@ export type HostError =
 	| UnboundLong
 	| TransactionCancelled
 	| { readonly kind: "activation_failed"; readonly object: string; readonly failure: FailureCause }
-	/** A live object failed at runtime (a `migrate` failing on access, a stored version newer than the code). */
+	/**
+	 * A step of a reload after its commit threw on `name` (a fault in Chord): reporting the undeclared registry `name`,
+	 * or waking a request waiting for `name` (it ends with the error). The reload went on with the rest. (A new
+	 * host-lifetime object whose start threw reports `object_failed`, as a contained fate does.)
+	 */
+	| {
+			readonly kind: "reload_step_failed";
+			readonly step: ReloadStep;
+			readonly name: string;
+			readonly error: ChordError;
+	  }
+	/**
+	 * A live object failed at runtime (a `migrate` failing on access, a stored version newer than the code), or a
+	 * reload's start of its fate or of a new host-lifetime object threw (`broken`: a fault in Chord; the object was
+	 * removed, the reload went on).
+	 */
 	| { readonly kind: "object_failed"; readonly object: string; readonly failure: FailureCause }
 	/** The host's store stopped after a backend error: the host closes itself (once). */
 	| { readonly kind: "storage_failed"; readonly error: unknown }
@@ -295,6 +310,18 @@ export type GetOptions = {
 };
 
 /**
+ * What `host.get` and `host.hold` take: `GetOptions`, and the followed members (`listOf`, `whileFollowed`) the holder
+ * reads, or `"all"`: the hold names them (`hold.follows` over a link) and they are followed for the reference's life;
+ * when it binds the object's live instance at its own version and fingerprint it is live only once each has its first
+ * outcome, so its first live state carries them (elsewhere, a drain or a mapping, they come by their own start: on the
+ * object's host the reference is live at once, over a link it stays loading until they arrive; design §7).
+ */
+export type HoldOptions<C extends Contract> = GetOptions & { readonly follow?: readonly FollowedName<C>[] | "all" };
+
+/** `HoldOptions` as the host reads them for any contract: the follow set by name. */
+type FollowedHold = GetOptions & { readonly follow?: readonly string[] | "all" };
+
+/**
  * A host whatever its principal type, as Chord's own parts use it: `ChordHost<P>` is invariant in `P` (`load` takes
  * facets typed for exactly `P`).
  */
@@ -319,7 +346,7 @@ export interface Host<P extends Principal = Principal, R extends JsonValue = Jso
 	 * live, failed by its own cause, parked with no blocker here still without its first outcome, or ended (failures go
 	 * to `onError`). A plugin whose setup throws or is refused at declaration (a name given twice, a type or registry
 	 * another plugin serves, a remote type here without principal or address, `checkAccepts`) is left out and reported
-	 * (`failed`); it never closes the host. A name that is no npm name throws before anything changes. Runs once.
+	 * (`failed`); it never closes the host. A name that is no plugin name throws before anything changes. Runs once.
 	 */
 	load(facets: readonly PluginFacet<P>[], context: Context): Promise<LoadReport>;
 	/**
@@ -334,7 +361,7 @@ export interface Host<P extends Principal = Principal, R extends JsonValue = Jso
 	 * object of a changed or removed plugin takes its fate: restarted (its old attempt finishing old work first),
 	 * retried, or ended (its type removed). Resolves with the report once every fate started (retries checked their
 	 * dependencies; a restart reports what its readiness found at once; it does not wait for objects to go live).
-	 * Reloads run one after another. Throws before `load` resolved and for a name that is no npm name (before anything
+	 * Reloads run one after another. Throws before `load` resolved and for a name that is no plugin name (before anything
 	 * changes); rejects `released/closed` after `close`; `context`'s abort before the commit rejects `aborted` and
 	 * changes nothing, after it only ends the wait (`aborted`, its `details.committed` naming what the commit applied:
 	 * `CommittedReload`).
@@ -346,15 +373,21 @@ export interface Host<P extends Principal = Principal, R extends JsonValue = Jso
 	 * `loading`, `failed { transient }` or `failed { waiting }` until its `readyTimeout`, then rejects with the last
 	 * cause and releases the reference; a broken failure rejects at once, and so does a get before `load` (`not_ready`).
 	 */
-	get<C extends Contract>(Type: C, params: ParamsOf<C>, context: Context, options?: GetOptions): Promise<Reference<C>>;
+	get<C extends Contract>(
+		Type: C,
+		params: ParamsOf<C>,
+		context: Context,
+		options?: HoldOptions<C>,
+	): Promise<Reference<C>>;
 	/**
 	 * A reference at once, following its object until released: loading, live, failed (retried as its object is) and
 	 * loading again while its link is down; it never rejects. Throws at once only for invalid params and before `load`
 	 * (`not_ready`). A type not served where it goes is `failed { waiting }` (bound when a publication serves it;
 	 * reported `unbound_long` after 5 s); a `hostAddress` or route that refuses fails it broken. Its grantable members
-	 * are `undefined` and `granted` empty until its first binding.
+	 * are `undefined` and `granted` empty until its first binding. A `follow` naming no followed member of `Type` throws
+	 * `invalid/member` at once.
 	 */
-	hold<C extends Contract>(Type: C, params: ParamsOf<C>, context: Context, options?: GetOptions): Reference<C>;
+	hold<C extends Contract>(Type: C, params: ParamsOf<C>, context: Context, options?: HoldOptions<C>): Reference<C>;
 	/**
 	 * A link from a child: this host serves its remote types over it, every hold and call arriving on it acting as
 	 * `principal`. `context` is the parent of the work arriving on it (its cancellation is dropped).
@@ -468,6 +501,9 @@ export type CommittedReload = {
 /** What `host.reload` takes besides the plugin set: the plugins whose new code failed before it (a build, an evaluation). */
 export type ReloadOptions = { readonly failed?: readonly PluginFailure[] };
 
+/** A step of a reload after its commit, as `reload_step_failed` names it. */
+export type ReloadStep = "undeclared" | "wake";
+
 /** What `load` did (decision "Per plugin at startup and reload"): the plugins it left out. */
 export type LoadReport = { readonly failed: readonly PluginFailure[] };
 
@@ -488,8 +524,9 @@ export type ReloadReport = {
 
 /**
  * One object's fate in a reload: `restarted` (its old attempt drained, sealed and closed with reason `reload`, a new
- * attempt on the new code), `ended` (its type is gone), `parked` (its new code waits for a failed dependency,
- * `cause`), or `retried` (it was failed, parked or activating: a new attempt runs on the new code).
+ * attempt on the new code), `ended` (its type is gone, or it ended before its fate started, or its fate's start threw
+ * and it was removed: the next object of its identity starts on the new code), `parked` (its new code waits for a
+ * failed dependency, `cause`), or `retried` (it was failed, parked or activating: a new attempt runs on the new code).
  */
 export type ReloadedObject = { readonly object: string } & (
 	| { readonly kind: "restarted" }
@@ -538,11 +575,14 @@ type StagingPass<P extends Principal> =
 /** A recorded new factory of an object staging planned a fate for: whose new code it is, and what it declared. */
 type RecordedFactory = { readonly plugin: string; readonly recorded: Recorded };
 
-/** An affected object's fate, as staging decided it, with its new factory's requests as staging recorded them. */
+/**
+ * An affected object's fate as staging planned it: its end (its type is removed), or its reload on its new served type
+ * with its new factory's requests as staging recorded them, a restart or a retry as the object stands when it starts.
+ */
 type PlannedFate =
 	| { readonly kind: "end"; readonly object: ChordObject }
 	| {
-			readonly kind: ReloadFate;
+			readonly kind: "reload";
 			readonly object: ChordObject;
 			readonly served: Served;
 			readonly requests: readonly Request[];
@@ -738,7 +778,9 @@ export class ChordHost<P extends Principal = Principal, R extends JsonValue = Js
 		// After the batch: what waited for the publication is placed (the gate lasted only for the setups).
 		this.#published = true;
 		this.#publication.resolve();
-		this.#reportUndeclared();
+		// Every registry with contributions and no provider here is reported `registry_undeclared`, naming its
+		// contributors; again only once they change.
+		for (const record of this.#registries.values()) record.reportUndeclared();
 		this.#unbound.wakeAll();
 		const objects = [...this.#types.values()]
 			.filter((served) => served.kind === "local" && served.hostLifetime)
@@ -911,7 +953,7 @@ export class ChordHost<P extends Principal = Principal, R extends JsonValue = Js
 			try {
 				const declared = recordFactory(object, served, context);
 				recorded.push({ plugin: served.plugin, recorded: declared });
-				fates.push({ kind: object.reloadFate(), object, served, requests: declared.requests });
+				fates.push({ kind: "reload", object, served, requests: declared.requests });
 			} catch (error) {
 				if (!failing.has(served.plugin)) failing.set(served.plugin, error);
 			}
@@ -979,7 +1021,8 @@ export class ChordHost<P extends Principal = Principal, R extends JsonValue = Js
 	 * they were), the removed plugins' registry providers go and the reloaded ones' are replaced, their facet
 	 * contributions replaced by plugin, every changed registry composed once; a removed type's presence list goes.
 	 * Then each object takes its fate (`#startFates`), host-lifetime objects of new types start, and the publication
-	 * wakes the requests waiting for the names the reload serves.
+	 * wakes the requests waiting for the names the reload serves. Every step after the batch is contained per item
+	 * (`#containedStep`): the commit stands, so a reload never rejects halfway after it.
 	 */
 	#commit(plan: ReloadPlan<P>, context: Context): readonly StartedFate[] {
 		const { staged, changed, removed } = plan;
@@ -1003,38 +1046,105 @@ export class ChordHost<P extends Principal = Principal, R extends JsonValue = Js
 				}
 			}
 		}, context);
-		this.#reportUndeclared();
+		for (const record of this.#registries.values()) {
+			const { name } = record;
+			this.#containedStep(name, stepFailed("undeclared", name), () => record.reportUndeclared());
+		}
 		for (const name of this.#references.keys()) if (!types.has(name)) this.#references.delete(name);
 		const names = new Set<string>();
 		for (const [name, served] of types) if (published.has(served.plugin)) names.add(name);
 		for (const [name, { plugin }] of staged.registries) if (published.has(plugin)) names.add(name);
 		const started = this.#startFates(plan.fates);
 		for (const type of types.values()) {
-			if (type.kind === "local" && type.hostLifetime) {
-				this.#object(type, EMPTY_PARAMS, undefined, context.telemetry, context);
+			// An `onError` may close the host meanwhile: a closing host starts nothing its close would not tear down.
+			if (this.closing) break;
+			if (type.kind === "local" && type.hostLifetime) this.#startHostLifetime(type, context);
+		}
+		for (const { name, request } of this.#unbound.take(names)) {
+			this.#containedStep(
+				name,
+				stepFailed("wake", name),
+				() => this.#unbound.wakeTaken(request),
+				(error) => this.#unbound.endTaken(request, error),
+			);
+		}
+		return started;
+	}
+
+	/**
+	 * Starts the host-lifetime object of `type`, new in a reload, contained: a throw reports `object_failed` (broken),
+	 * as a contained fate does (an object whose first attempt threw is already removed: `#object`). Nothing requests a
+	 * host-lifetime object, so its contributions and routines stay absent until a request starts it afresh, the next
+	 * reload starts it, or the process restarts.
+	 */
+	#startHostLifetime(type: Served, context: Context): void {
+		// Its label: a host-lifetime object has empty params.
+		const object = type.contract.name;
+		this.#containedStep(
+			object,
+			(error) => ({ kind: "object_failed", object, failure: { kind: "broken", error } }),
+			() => void this.#object(type, EMPTY_PARAMS, undefined, context.telemetry, context),
+		);
+	}
+
+	/**
+	 * Runs `run`, one item of a reload's step after its commit, on `name`. A throw that reaches it is a fault in Chord
+	 * (the app code that runs inside, a principal key or a bind, is behind Chord's own catch), and it must not leave the
+	 * rest undone: the commit stands. So it is reported (`failed` makes the report), `recover` leaves what the item
+	 * touched in a state the host goes on from (a throw there is reported too), and the next item runs.
+	 */
+	#containedStep(
+		name: string,
+		failed: (error: ChordError) => HostError,
+		run: () => void,
+		recover?: (error: ChordError) => void,
+	): void {
+		try {
+			run();
+		} catch (thrown) {
+			const error = asChordError(thrown, name);
+			this.report(failed(error));
+			if (recover === undefined) return;
+			try {
+				recover(error);
+			} catch (again) {
+				this.report(failed(asChordError(again, name)));
 			}
 		}
-		this.#unbound.wake(names);
-		return started;
 	}
 
 	/**
 	 * Starts `fates` and returns them in their order, for the report: the removals first (a dependent whose new code
 	 * still needs a removed provider then parks, decision 4), then the restarts and retries; then the restarts'
 	 * readiness and successors, once every object has its new served type (their requests bind against the new code).
+	 * Each step is contained (`#contained`): a restart's old attempt closed its gate to new calls when it began, so
+	 * every restart that began gets its successor whatever another fate's start did.
 	 */
 	#startFates(fates: readonly PlannedFate[]): StartedFate[] {
 		const started = new Map<PlannedFate, StartedFate>();
-		for (const fate of fates) if (fate.kind === "end") started.set(fate, this.#startFate(fate));
-		for (const fate of fates) if (fate.kind !== "end") started.set(fate, this.#startFate(fate));
-		for (const fate of fates) if (fate.kind === "restart") fate.object.startSuccessor();
+		const start = (fate: PlannedFate) =>
+			started.set(
+				fate,
+				this.#contained(fate, () => this.#startFate(fate)),
+			);
+		for (const fate of fates) if (fate.kind === "end") start(fate);
+		for (const fate of fates) if (fate.kind !== "end") start(fate);
+		for (const [fate, each] of started) {
+			if (each.kind !== "restarted") continue;
+			const successor = () => {
+				each.target.startSuccessor();
+				return each;
+			};
+			started.set(fate, this.#contained(fate, successor));
+		}
 		// Every fate started above.
 		return fates.map((fate) => started.get(fate)!);
 	}
 
 	/**
 	 * Starts one object's fate after the commit: a removed type's object ends, its holders waiting `not_served`; any
-	 * other restarts or retries on its new served type.
+	 * other restarts or retries on its new served type, as it stands now (`ChordObject.reload`), or reports `ended` when
+	 * it ended meanwhile.
 	 */
 	#startFate(fate: PlannedFate): StartedFate {
 		const { object } = fate;
@@ -1046,8 +1156,43 @@ export class ChordHost<P extends Principal = Principal, R extends JsonValue = Js
 			object.remove({ kind: "waiting", error });
 			return { object: object.label, kind: "ended" };
 		}
-		const attempt = object.reload(fate.served, fate.kind, fate.requests);
-		return { object: object.label, kind: fate.kind === "restart" ? "restarted" : "retried", target: object, attempt };
+		const start = object.reload(fate.served, fate.requests);
+		if (start.kind === "ended") return { object: object.label, kind: "ended" };
+		return { object: object.label, kind: start.kind, target: object, attempt: start.attempt };
+	}
+
+	/**
+	 * Runs `step` of `fate`. A throw that reaches it is a fault in Chord (the app code that runs inside, an admission's
+	 * derive, an abort listener, a holder told, is behind Chord's own catch), and it must not stop the steps after it:
+	 * the commit stands, and a restart that began without its successor would hold its new calls until the process
+	 * restarts. So the throw is reported (`object_failed`, broken) and the fate reported `ended`. A restarted or retried
+	 * object is removed, its holders binding the next object of its identity on the new code (the commit's wake places
+	 * them); an end fate's removal is the step that threw, so it is not run again. What the throw left half done on the
+	 * object is not undone, and a throw in that removal is reported too: the guarantee is the other fates and their
+	 * successors, not a clean failing object.
+	 */
+	#contained(fate: PlannedFate, step: () => StartedFate): StartedFate {
+		const { object } = fate;
+		try {
+			return step();
+		} catch (thrown) {
+			const error = this.#fault(object, thrown);
+			if (fate.kind === "reload") {
+				try {
+					object.remove({ kind: "waiting", error });
+				} catch (again) {
+					this.#fault(object, again);
+				}
+			}
+			return { object: object.label, kind: "ended" };
+		}
+	}
+
+	/** Reports `thrown`, a fault in Chord while a reload fate of `object` started (`object_failed`, broken). */
+	#fault(object: ChordObject, thrown: unknown): ChordError {
+		const error = asChordError(thrown, object.label);
+		this.report({ kind: "object_failed", object: object.label, failure: { kind: "broken", error } });
+		return error;
 	}
 
 	/**
@@ -1106,14 +1251,19 @@ export class ChordHost<P extends Principal = Principal, R extends JsonValue = Js
 		Type: C,
 		params: ParamsOf<C>,
 		context: Context,
-		options: GetOptions = {},
+		options: HoldOptions<C> = {},
 	): Promise<Reference<C>> {
 		const binding = await this.acquire(Type, params, this.#own(), context, options);
 		// The binding was built from `Type`'s members.
 		return binding.reference as Reference<C>;
 	}
 
-	hold<C extends Contract>(Type: C, params: ParamsOf<C>, context: Context, options: GetOptions = {}): Reference<C> {
+	hold<C extends Contract>(
+		Type: C,
+		params: ParamsOf<C>,
+		context: Context,
+		options: HoldOptions<C> = {},
+	): Reference<C> {
 		this.batch.assertOutside("hold");
 		// The binding was built from `Type`'s members; unbound, its grantable members are `undefined`.
 		return this.#hold(Type, params, this.#own(), context, options).reference as Reference<C>;
@@ -1410,7 +1560,7 @@ export class ChordHost<P extends Principal = Principal, R extends JsonValue = Js
 		params: unknown,
 		caller: Caller,
 		context: Context,
-		options: GetOptions,
+		options: FollowedHold,
 	): Promise<Binding> {
 		this.batch.assertOutside("get");
 		const binding = this.#hold(Type, params, caller, context, options);
@@ -1728,14 +1878,16 @@ export class ChordHost<P extends Principal = Principal, R extends JsonValue = Js
 
 	/**
 	 * A reference to `Type` made by `caller` for `host.hold` and getters: params checked at once (`invalid/params`,
-	 * also before `load`), then placed (`#place`); before the host's publication it waits in the unbound index,
-	 * `loading`, and the publication places it.
+	 * also before `load`), its follow set declared (`invalid/member` at once: before it is placed, so a hold names it),
+	 * then placed (`#place`); before the host's publication it waits in the unbound index, `loading`, and the
+	 * publication places it.
 	 */
-	#hold(Type: Contract, params: unknown, caller: Caller, context: Context, options: GetOptions): Binding {
+	#hold(Type: Contract, params: unknown, caller: Caller, context: Context, options: FollowedHold): Binding {
 		this.#assertOpen();
 		this.#assertLoadCalled(Type.name);
 		const checked = checkParams(Type, params, context);
 		const binding = this.#binding(Type, undefined, caller, options);
+		if (options.follow !== undefined) binding.declareFollows(options.follow);
 		const place = (): void => this.#place(binding, Type, checked, context);
 		if (this.#published) place();
 		else this.#wait(binding, Type.name, undefined, place);
@@ -1886,7 +2038,19 @@ export class ChordHost<P extends Principal = Principal, R extends JsonValue = Js
 				created,
 			);
 			this.#objects.set(identity, object);
-			if (!this.backoff.waiting(identity)) object.attempt();
+			try {
+				if (!this.backoff.waiting(identity)) object.attempt();
+			} catch (fault) {
+				// Its first attempt threw (a fault in Chord): this instance leaves, so no object waits without an attempt
+				// and the next request for the identity starts afresh; the caller gets the fault as before.
+				try {
+					object.remove({ kind: "waiting", error: asChordError(fault, object.label) });
+				} catch (again) {
+					// Reported apart: the caller gets the first attempt's fault, the reason it was removed.
+					this.#fault(object, again);
+				}
+				throw fault;
+			}
 		}
 		return object;
 	}
@@ -1994,14 +2158,6 @@ export class ChordHost<P extends Principal = Principal, R extends JsonValue = Js
 		throw new ChordError({ code: "not_ready", message: `${name}: the host has not loaded; ${fix}` });
 	}
 
-	/**
-	 * At each publication (`load`'s, a reload's commit), after its batch: every registry with contributions and no
-	 * provider here is reported `registry_undeclared`, naming its contributors; again only once they change.
-	 */
-	#reportUndeclared(): void {
-		for (const record of this.#registries.values()) record.reportUndeclared();
-	}
-
 	#closedError(): ChordError {
 		return new ChordError({ code: "released", reason: "closed", message: "the host is closed" });
 	}
@@ -2048,6 +2204,11 @@ async function untilUsable(value: RegistryValueSource, usable: () => boolean, co
 	} finally {
 		release();
 	}
+}
+
+/** What a reload reports when its `step` after its commit threw on `name`: `reload_step_failed`. */
+function stepFailed(step: ReloadStep, name: string): (error: ChordError) => HostError {
+	return (error) => ({ kind: "reload_step_failed", step, name, error });
 }
 
 /** The `aborted` error of a reload whose context aborted before its commit: nothing changed. */

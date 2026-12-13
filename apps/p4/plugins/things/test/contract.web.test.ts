@@ -1,6 +1,6 @@
 // A view's calls (`useAction`, `contract.web.ts`) in Node: `pending` stays true while any call `run` started is out,
 // so of two overlapping calls the first to end leaves it set and only the last clears it; a failure is kept as
-// `error`, the next call clears it. The hook runs in a one-component stand-in for React's `useState` and `useCallback`
+// `error`, the next call clears it. The hook runs in a one-component stand-in for React's `useState`, `useCallback` and `useMemo`
 // (Node has no DOM to mount it in). In a browser, on the hooks probe (`hooks-world.ts`): `pending` while a call runs,
 // nothing failed after one that succeeded; a refused call's `error` is the refusal's message as the person reads it,
 // and the next call clears it; with Refuse and Ring both out, Refuse's end leaves it pending until Ring's. Those cases
@@ -13,8 +13,8 @@ import vm from "node:vm";
 import { BROWSER_SKIP } from "@earendil-works/p4/v1/testing";
 import type { Action } from "@earendil-works/p4/v1/web";
 import { transform } from "esbuild";
+import { closeChecked, type HooksWorld, hooksWorld } from "../../../test/hooks-world.ts";
 import { eventually } from "../../../test/until.ts";
-import { closeChecked, type HooksWorld, hooksWorld } from "./hooks-world.ts";
 
 /** A call held open until the test settles it. */
 type Deferred = { readonly promise: Promise<unknown>; resolve(): void; reject(error: Error): void };
@@ -48,13 +48,14 @@ async function rendered(): Promise<{ current(): Action }> {
 			return [slots[at], set];
 		},
 		useCallback: (fn: unknown) => fn,
+		useMemo: (make: () => unknown) => make(),
 	};
-	const source = await readFile(new URL("../contract.web.ts", import.meta.url), "utf8");
+	const source = await readFile(new URL("../../../src/things/contract.web.ts", import.meta.url), "utf8");
 	const { code } = await transform(source, { loader: "ts", format: "cjs" });
 	const modules: Record<string, unknown> = {
 		react,
 		"@earendil-works/p4/v1": { BACKGROUND_CONTEXT: {} },
-		"@earendil-works/p4/v1/web": { defineComponent: () => () => null },
+		"@earendil-works/p4/v1/web": { plugin: () => ({ component: () => () => null }) },
 		"./texts.ts": { useErrorText: () => (error: unknown) => `failed: ${(error as Error).message}` },
 	};
 	const module = { exports: {} as Record<string, unknown> };
@@ -118,7 +119,7 @@ describe("useAction, in a browser", { skip: BROWSER_SKIP }, () => {
 	afterEach(() => closeChecked(w));
 
 	it("is pending while a call runs; a refusal's error is its message as text, cleared by the next call", async () => {
-		const bell = await w.bell({ ticks: ["pull"] });
+		const bell = await w.bell({ role: "participant" });
 		await w.probe("action", { w: w.team, t: bell });
 		await w.shows(`[data-action][data-pending="false"][data-error=""]`);
 		// Every frame from now on held back: the call is under way until they go.
@@ -140,7 +141,7 @@ describe("useAction, in a browser", { skip: BROWSER_SKIP }, () => {
 	});
 
 	it("stays pending while any call runs: Refuse ended, Ring still out", async () => {
-		const bell = await w.bell({ ticks: ["pull"] });
+		const bell = await w.bell({ role: "participant" });
 		await w.probe("action", { w: w.team, t: bell });
 		await w.shows(`[data-action][data-pending="false"]`);
 		await w.gate("");
