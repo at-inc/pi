@@ -5,6 +5,11 @@
 ### Added
 
 - Added GPT-6.3 Astra (`gpt-6.3-astra`, $8/$40 per million input/output tokens) to the OpenAI, Azure OpenAI Responses, and OpenAI Codex providers until models.dev includes it. Like GPT-6.2 Astra it rejects reasoning effort `none`, caps the default context at 272K (the short-context price tier), and supports tool search, `additional_tools`, and mid-conversation effort.
+- OpenRouter now lists Google's Nano Banana 3 (`google/gemini-nano-banana-3`) as an image model in the regenerated catalog.
+
+### Fixed
+
+- The OpenRouter image catalog no longer lists batch-only variants such as `google/gemini-nano-banana-2.1:batch`. They serve only `/api/v1/batches`, but were catalogued as `openrouter-chat-images` models that call `/api/v1/chat/completions`.
 
 ## [1.8.0] - 2026-12-03
 

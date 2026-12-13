@@ -68,6 +68,22 @@ describe("OpenRouter catalog parsing", () => {
 		]);
 	});
 
+	it("skips image models that only serve the batch endpoint", () => {
+		const catalog = buildOpenRouterCatalog(
+			[],
+			[
+				{
+					...chatWithImages,
+					id: "google/gemini-nano-banana-3",
+					endpoints: ["/api/v1/chat/completions", "/api/v1/images"],
+				},
+				{ ...chatWithImages, id: "google/gemini-nano-banana-2.1:batch", endpoints: ["/api/v1/batches"] },
+			],
+			[],
+		);
+		expect(catalog.images.map((model) => model.id)).toEqual(["google/gemini-nano-banana-3"]);
+	});
+
 	it("selects openrouter-images only when endpoints lists /api/v1/images without /api/v1/chat/completions", () => {
 		const catalog = buildOpenRouterCatalog(
 			[],
