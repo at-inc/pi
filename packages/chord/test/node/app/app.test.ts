@@ -32,7 +32,7 @@ import { changesOf, flushed, rejection } from "../../support.ts";
 import { waitFor } from "../../wait-for.ts";
 import { send } from "../http/support.ts";
 import { holdPipe, readerHolds, untilHeld } from "../pipes.ts";
-import { gitRepository, settleFileEvents, writePlugin } from "../plugins/support.ts";
+import { gitRepository, jsString, settleFileEvents, writePlugin } from "../plugins/support.ts";
 import {
 	ECHO_SERVER,
 	NOTES_PLUGIN,
@@ -415,7 +415,7 @@ describe("base code", () => {
 					'const owner = await fetch(new URL(started.ownerLink()).origin + "/_chord/owner");',
 					'console.log("answered", owner.status);',
 					// Each reader gets an empty module: writing bytes would emit a change and queue another comparison.
-					`let feeding = true; void (async () => { while (feeding) { try { const fd = openSync(${JSON.stringify(join(dir, "held.mjs"))}, constants.O_WRONLY | constants.O_NONBLOCK); closeSync(fd); } catch {} await new Promise((resolve) => setTimeout(resolve, 10)); } })();`,
+					`let feeding = true; void (async () => { while (feeding) { try { const fd = openSync(${jsString(join(dir, "held.mjs"))}, constants.O_WRONLY | constants.O_NONBLOCK); closeSync(fd); } catch {} await new Promise((resolve) => setTimeout(resolve, 10)); } })();`,
 					"await started.baseWatched;",
 					"feeding = false;",
 					'console.log("scanned");',
@@ -444,7 +444,7 @@ describe("base code", () => {
 					'console.log("http", await fetch(origin + "/_chord/owner").then(() => "answered", () => "refused"));',
 					// The scan's child is killed: no other process holds the pipe open (its read would wait while this
 					// process holds the writing end), looked up in /proc without touching the pipe.
-					`const holders = () => readdirSync("/proc").filter((pid) => /^\\d+$/.test(pid) && Number(pid) !== process.pid).some((pid) => { try { return readdirSync("/proc/" + pid + "/fd").some((each) => { try { return readlinkSync("/proc/" + pid + "/fd/" + each) === ${JSON.stringify(join(dir, "held.mjs"))}; } catch { return false; } }); } catch { return false; } });`,
+					`const holders = () => readdirSync("/proc").filter((pid) => /^\\d+$/.test(pid) && Number(pid) !== process.pid).some((pid) => { try { return readdirSync("/proc/" + pid + "/fd").some((each) => { try { return readlinkSync("/proc/" + pid + "/fd/" + each) === ${jsString(join(dir, "held.mjs"))}; } catch { return false; } }); } catch { return false; } });`,
 					"for (let tries = 0; tries < 500 && holders(); tries++) await new Promise((resolve) => setTimeout(resolve, 10));",
 					'console.log("reader", holders() ? "left" : "gone");',
 					"closeSync(fd);",
@@ -855,10 +855,10 @@ describe('restart needed (decision "A base change answers restart needed")', () 
 					`const fd = openSync(${JSON.stringify(pipe)}, "r+");`,
 				],
 				[
-					`const holders = () => readdirSync("/proc").filter((pid) => /^\\d+$/.test(pid) && Number(pid) !== process.pid).some((pid) => { try { return readdirSync("/proc/" + pid + "/fd").some((each) => { try { return readlinkSync("/proc/" + pid + "/fd/" + each) === ${JSON.stringify(pipe)}; } catch { return false; } }); } catch { return false; } });`,
+					`const holders = () => readdirSync("/proc").filter((pid) => /^\\d+$/.test(pid) && Number(pid) !== process.pid).some((pid) => { try { return readdirSync("/proc/" + pid + "/fd").some((each) => { try { return readlinkSync("/proc/" + pid + "/fd/" + each) === ${jsString(pipe)}; } catch { return false; } }); } catch { return false; } });`,
 					"while (!holders()) await new Promise((resolve) => setTimeout(resolve, 10));",
 					`await writeFile(${JSON.stringify(helper)}, "export const v = 2;");`,
-					`const applies = Promise.all([started.applyChanges(context), started.applyChanges(context)]).then((all) => all.map(({ restartNeeded }) => restartNeeded.includes(${JSON.stringify(helper)})));`,
+					`const applies = Promise.all([started.applyChanges(context), started.applyChanges(context)]).then((all) => all.map(({ restartNeeded }) => restartNeeded.includes(${jsString(helper)})));`,
 					'const early = await Promise.race([applies, new Promise((resolve) => setTimeout(() => resolve("waiting"), 300))]);',
 					// The scan gets the file (the pipe replaced by a regular file for the watcher's later reads).
 					`unlinkSync(${JSON.stringify(pipe)}); await writeFile(${JSON.stringify(pipe)}, "export {};"); writeSync(fd, "export {};"); closeSync(fd);`,

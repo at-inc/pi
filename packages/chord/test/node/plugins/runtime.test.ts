@@ -223,7 +223,7 @@ describe("runs", () => {
 			[
 				'import { defineFacet, defineRegistry } from "@earendil-works/chord";',
 				'const Revision = defineRegistry("test.revision", { version: 1 });',
-				`export default defineFacet((host, self) => self.contribute(Revision, ${JSON.stringify(value)}));`,
+				`export default defineFacet((host, self) => self.contribute(Revision, ${jsString(value)}));`,
 			].join("\n");
 		await plugin(root, "a", "", contributing("old"));
 		const runtime = createPluginRuntime();
