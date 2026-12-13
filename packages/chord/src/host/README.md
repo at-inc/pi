@@ -196,7 +196,11 @@ server.accept(webSocketLink(ws), { principal, limits: { part: 16 * MiB, decoded:
 - `onError(error: HostError)` gets everything that fails in the background, by `kind` (`failure` where the value is a
   `FailureCause`, `error` otherwise; a position is `{ kind: "on" | "onLive" | "native", position }`, from 1):
   `activation_failed` (`object`, `failure`: every failed attempt), `object_failed` (`object`, `failure`: a live object
-  failed, slice 6a), `storage_failed` (`error`: the host's store stopped; the host closes itself), `derive_failed`
+  failed, slice 6a; or a reload's start of a fate or of a new host-lifetime object threw, `broken`, the object removed
+  and the reload going on), `reload_step_failed` (`step`: `undeclared` | `wake`, `name`, `error`: a step of a reload
+  after its commit threw on one item, a fault in Chord; the reload went on with the rest: a missed report of the
+  undeclared registry `name`, or a request waiting for `name` that lets go of what it took and ends with the error),
+  `storage_failed` (`error`: the host's store stopped; the host closes itself), `derive_failed`
   (`object`, `member?`, `error`: a derive's compute threw, once per failure episode, watched or not; `member` when it is
   an exposed state member), `query_failed` (`object`, `query`, `error`: a live read's run failed after its object went live,
   once per failure episode; the member is failed until a good run; `query` is the table's name for `self.query`, the
@@ -284,7 +288,11 @@ server.accept(webSocketLink(ws), { principal, limits: { part: 16 * MiB, decoded:
   because their new code failed before (a build, an evaluation: the plugins component): the same for the closure rule.
   The report lists them all in `failed`; the rest commits. `ctx`'s abort before the commit rejects `aborted` and
   changes nothing; after it, it ends only the wait for the report: `aborted` with `details.committed`
-  (`CommittedReload`: `added`, `changed`, `removed`, `failed` by plugin name), the commit standing. The report's
+  (`CommittedReload`: `added`, `changed`, `removed`, `failed` by plugin name), the commit standing. After its commit a
+  reload never rejects otherwise: each fate and each step after it (the undeclared registries' report, the new
+  host-lifetime objects' start, the wake of the waiting requests) is contained per item and a throw is reported to
+  `onError`; a new host-lifetime object whose start threw stays absent until a request, the next reload or a process
+  restart starts it. `load` is not contained: a throw after its publication rejects it, a failed start. The report's
   `objects` give each affected object's fate: `ended` (its type removed; holders wait `not_served`), `retried` (it was
   not live), `restarted`, or `parked { cause }` (a restart whose successor's recorded requests found a failure, a
   retry whose new attempt waits for a dependency). Every live object restarts (decision "Reload restarts every
@@ -478,27 +486,29 @@ server.accept(webSocketLink(ws), { principal, limits: { part: 16 * MiB, decoded:
   (`ReferenceCached`) has a read handle per cache with no reads of its own, resolved at a step check's `read` through
   the binding to the serving instance's caches (`resolveCached`), `unavailable` without one. Staging checks the spec
   and the member as the activation does.
-- Admission (slice 14; `admission.ts`, `route-admission.ts`): a remote contract may declare `admission: schema`;
-  its type is served with `host.serve(Type, (params, principal, admitted, self) => …, { admit })`. `admit(params,
-  principal, self)` runs first in every attempt, declares what it reads (`self.get` with `at(key)`,
-  `self.registry`, `self.derive`, `self.liveQuery`) and returns a watchable of `allow(value)` or `deny(reason, message?)`.
-  The attempt parks on those requests, and on a denial showing `failed { denied }` (`forbidden(reason, { message })`,
-  the message as data for the person in `details.message`, part of the decision; one that is no `MessageSchema` breaks; getters
-  reject at once, dependents show the denial and heal with it, no `parked_long`). From its allow on it follows the
-  decision in the flush of the batch that changed it: an equal value (canonical JSON) changes nothing, a source that
-  only loads keeps the last decision, another value seals the attempt (calls `unavailable`) and a new one admits, a
-  denial seals it (calls `forbidden/revoked`, no value kept: reads throw `forbidden`, `ref.granted` is
-  empty), a failed source or a decision that throws seals it and the new attempt parks `failed { waiting }`.
-  A rebuild keeps the admission's requests until the next attempt's bound. A failed admitted object still follows
-  a denial (`failed { denied }` in place of its failure, no value, out of presence, its factory not run) and is
-  retried by another allowed value. `self.job` is refused in an admitted factory. Presence lists a holder from its first allow until a denial; a lingering object whose decision changes
-  ends. A reload's staging runs the new `admit` and rehearses the new factory only with a value of an equal
-  admission fingerprint. `host.route(Kind, { authorize, resolve, admit })`: a route asks one decision per principal
-  key and address with holds before it resolves or forwards anything (a verdict is told only when nothing it
-  reads changed while it was settled); a failed source leaves the holds bound on the address's link alone and
-  forwards none on a new link until it recovers; a denial releases the holds upstream, an allow shows them `loading` and
-  forwards them again behind a `ping`/`pong` fence (which relies on `resolve` returning the link to the
-  final provider of the address); its `admit` reads only contracts the app's API owns.
+- Admission (slice 14; `admission.ts`, `route-admission.ts`): a remote contract may declare `admission: schema`; its
+  type is served with `host.serve(Type, (params, principal, admitted, self) => …, { admit })`.
+  `admit(params, principal, self)` runs first in every attempt, declares what it reads (`self.get` with `at(key)`,
+  `self.registry`, `self.derive`, `self.liveQuery`) and returns a watchable of `allow(value)` or
+  `deny(reason, message?)`. The attempt parks on those requests, and on a denial showing `failed { denied }`
+  (`forbidden(reason, { message })`, the message as data for the person in `details.message`, part of the decision; one
+  that is no `MessageSchema` breaks; getters reject at once, dependents show the denial and heal with it, no
+  `parked_long`). From its allow on it follows the decision in the flush of the batch that changed it: an equal value
+  (canonical JSON) changes nothing, a source that only loads keeps the last decision, another value seals the attempt
+  (calls `unavailable`, except one that committed: it answers with its result) and a new one admits, a denial seals it
+  (calls `forbidden/revoked`, the same exception; its references keep their last state: values, `ref.granted` and its
+  given members), a failed source or a decision that throws seals it (the same exception) and the new attempt parks
+  `failed { waiting }`. A rebuild keeps the admission's requests until the next attempt's bound. A
+  failed admitted object still follows a denial (`failed { denied }` in place of its failure, its last values kept, out
+  of presence, its factory not run) and is retried by another allowed value. `self.job` is refused in an admitted
+  factory. Presence lists a holder from its first allow until a denial; a lingering object whose decision changes ends.
+  A reload's staging runs the new `admit` and rehearses the new factory only with a value of an equal admission
+  fingerprint. `host.route(Kind, { authorize, resolve, admit })`: a route asks one decision per principal key and
+  address with holds before it resolves or forwards anything (a verdict is told only when nothing it reads changed while
+  it was settled); a failed source leaves the holds bound on the address's link alone and forwards none on a new link
+  until it recovers; a denial releases the holds upstream, an allow shows them `loading` and forwards them again behind
+  a `ping`/`pong` fence (which relies on `resolve` returning the link to the final provider of the address); its `admit`
+  reads only contracts the app's API owns.
 - `host.deleteHostData(address, ctx, { plugin })` (slice 14) deletes only what that plugin's objects own of the
   address, in one commit: the documents and tables of the types the plugin serves now.
 - A table or document the code cannot read (a newer version, a history edited in place, a failed `rows` step or
@@ -554,11 +564,11 @@ server.accept(webSocketLink(ws), { principal, limits: { part: 16 * MiB, decoded:
   last reference gone or a failed attempt; close: `host.close`; reload: slice 7) and a context aborted at its
   `closeTimeout`. Throw `broken(error)` from an open when retrying is pointless.
 - A reference has the contract's members, `state`, `retry()` and `release()`. A remote reference has its plain members,
-  the ones its ticks give while its binding granted them (optional in the types) and
-  `granted` (the ticks and the members they give at its version by the last binding it saw live: an older consumer's
-  ticks read back through the history, each only when every member it gives there is granted, and a member removed
-  since through a tick that gave it, `Target.grantedFor`; kept while it loads, waits or fails, emptied by a denial;
-  every given member is there until it was first live or denied). A member it lacks fails: `forbidden` when not granted, else `invalid/member`.
+  the ones its ticks give while its binding granted them (optional in the types) and `granted` (the ticks and the
+  members they give at its version by the last binding it saw live: an older consumer's ticks read back through the
+  history, each only when every member it gives there is granted, and a member removed since through a tick that gave
+  it, `Target.grantedFor`; kept while it loads, waits, fails or is denied and once it ended; every given member is there
+  until it was first live or denied). A member it lacks fails: `forbidden` when not granted, else `invalid/member`.
 - `ref.state` (a `NativeWatchable<RefState>`, made on first access): `{ kind: "loading" } | { kind: "live" } | { kind:
   "failed"; cause; retryAt }` (`retryAt`: when the object's backoff window ends, `undefined` for a `broken` or
   `waiting` cause) `|
@@ -572,7 +582,11 @@ server.accept(webSocketLink(ws), { principal, limits: { part: 16 * MiB, decoded:
   | `loading` | park: sent in the order made once live, each until the reference's `readyTimeout` (`unavailable/park_timeout`) | the last value; before the first binding a read throws `not_ready` and a `watch` waits for the first value |
   | `live` | run | readable |
   | `failed` | reject at once with the cause's error | a local object that went live once (it failed live, or a retry failed): the last values, a new `watch` opens at them, no frames until a new attempt is live; otherwise reads throw the cause's error and existing watches stay open |
-  | `ended` | throw its `error` | reads throw `released`; watches end `ended` |
+  | `ended` | throw its `error` | its last state: what each member's read gave at the end (read before or not, taken once before it lets go; a member with none throws `error`, one failed on its own its failure, also a given member its last live grant lacks), and `granted`; watches end `ended`, a new `watch`, `on` or `followMembers` rejects with `error` |
+
+  A denied reference keeps its last state the same way (with one `failed` call to its watches) until the next allow
+  binds it again. An ended one keeps plain values only (no source, instance, replica or batch); a derive of a live
+  object over a dependency that ended computes on its last value.
 
   Calls made after the reference went live never overtake queued ones (a call a handler makes while they are sent
   queues behind them). A parked call is checked against its deadline when it is about to be sent, and against the

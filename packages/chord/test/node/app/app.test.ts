@@ -32,7 +32,7 @@ import { changesOf, flushed, rejection } from "../../support.ts";
 import { waitFor } from "../../wait-for.ts";
 import { send } from "../http/support.ts";
 import { holdPipe, readerHolds, untilHeld } from "../pipes.ts";
-import { gitRepository, jsString, writePlugin } from "../plugins/support.ts";
+import { gitRepository, jsString, settleFileEvents, writePlugin } from "../plugins/support.ts";
 import {
 	ECHO_SERVER,
 	NOTES_PLUGIN,
@@ -173,11 +173,11 @@ describe("starting and closing", () => {
 	it("rejects when a plugin of the app's root fails, with everything closed", async () => {
 		const base = await tempDir();
 		const root = join(base, "plugins");
-		await writePlugin(root, "broken", "@test/broken", { "server.ts": "export default {" });
+		await writePlugin(root, "broken", { "server.ts": "export default {" });
 		const dataDir = join(base, "data");
 		const error = await rejection(testApp({ root, dataDir }));
 		expect(error).toMatchObject({ name: "PluginError" });
-		expect(String(error)).toContain('"@test/broken"');
+		expect(String(error)).toContain('"broken"');
 		// Closed: the data directory's lock is free again (a second start fails only on the same plugin).
 		expect(await rejection(testApp({ root, dataDir }))).toMatchObject({ name: "PluginError" });
 	});
@@ -224,8 +224,8 @@ describe("workers", () => {
 		].join("\n");
 		const base = await tempDir();
 		const root = join(base, "plugins");
-		await writePlugin(root, "notes", "@test/notes", NOTES_PLUGIN);
-		await writePlugin(root, "team", "@test/team", { "teamworker.ts": team });
+		await writePlugin(root, "notes", NOTES_PLUGIN);
+		await writePlugin(root, "team", { "teamworker.ts": team });
 		const { app, dataDir } = await testApp({
 			root,
 			withWorkers: true,
@@ -262,8 +262,7 @@ describe("workers", () => {
 		const { app, root } = await testApp({ plugins: { echo: { "server.ts": ECHO_SERVER } } });
 		const echo = await app.host.get(Echo, {}, context);
 		await writeFile(join(root, "echo", "server.ts"), ECHO_SERVER.replace('"echo"', '"changed"'));
-		while (!app.plugins.state.value.dirty.includes("@test/echo"))
-			await new Promise((resolve) => setTimeout(resolve, 10));
+		while (!app.plugins.state.value.dirty.includes("echo")) await new Promise((resolve) => setTimeout(resolve, 10));
 		const result = await app.applyChanges(context);
 		expect(result.stopped).toBeUndefined();
 		expect(result.steps.map(({ name }) => name)).toEqual(["server"]);
@@ -319,6 +318,7 @@ describe("applying changes one after another", () => {
 		const edit = async (text: string): Promise<void> => {
 			const seen = marks.length;
 			await writeFile(join(root, "echo", "server.ts"), ECHO_SERVER.replace('"echo"', JSON.stringify(text)));
+			await settleFileEvents();
 			await waitFor(() => expect(marks.length).toBeGreaterThan(seen));
 		};
 		try {
@@ -353,6 +353,7 @@ describe("base code", () => {
 			['import { label } from "./helper.ts";'],
 			[
 				"await started.baseWatched;",
+				"await settle();",
 				"console.log(label, named());",
 				`await writeFile(${helper}, 'export const label = "v2";\\n');`,
 				'await until("helper.ts");',
@@ -376,6 +377,7 @@ describe("base code", () => {
 			],
 			[
 				"await started.baseWatched;",
+				"await settle();",
 				'console.log("started", label, errors.length);',
 				`await writeFile(${JSON.stringify(join(dir, "helper.ts"))}, 'export const label = "v2";\\n');`,
 				'await until("helper.ts");',
@@ -442,7 +444,7 @@ describe("base code", () => {
 					'console.log("http", await fetch(origin + "/_chord/owner").then(() => "answered", () => "refused"));',
 					// The scan's child is killed: no other process holds the pipe open (its read would wait while this
 					// process holds the writing end), looked up in /proc without touching the pipe.
-					`const holders = () => readdirSync("/proc").filter((pid) => /^\\d+$/.test(pid) && Number(pid) !== process.pid).some((pid) => { try { return readdirSync("/proc/" + pid + "/fd").some((each) => { try { return readlinkSync("/proc/" + pid + "/fd/" + each) === ${JSON.stringify(join(dir, "held.mjs"))}; } catch { return false; } }); } catch { return false; } });`,
+					`const holders = () => readdirSync("/proc").filter((pid) => /^\\d+$/.test(pid) && Number(pid) !== process.pid).some((pid) => { try { return readdirSync("/proc/" + pid + "/fd").some((each) => { try { return readlinkSync("/proc/" + pid + "/fd/" + each) === ${jsString(join(dir, "held.mjs"))}; } catch { return false; } }); } catch { return false; } });`,
 					"for (let tries = 0; tries < 500 && holders(); tries++) await new Promise((resolve) => setTimeout(resolve, 10));",
 					'console.log("reader", holders() ? "left" : "gone");',
 					"closeSync(fd);",
@@ -536,6 +538,7 @@ describe("base code", () => {
 				await new Promise((resolve) => setTimeout(resolve, 200));
 				expect(app.plugins.state.value.base).toEqual([]);
 				await writeFile(changed, "export const changed = 1;");
+				await settleFileEvents();
 				await waitFor(() => expect(app.plugins.state.value.base).toEqual([realpathSync(changed)]));
 			} finally {
 				await app.close(context);
@@ -695,6 +698,7 @@ describe("bases built after the listen", () => {
 				fd = -1;
 				await old.app.basesBuilt;
 				await writeFile(join(dir, "go"), "");
+				await settleFileEvents();
 				await waitFor(async () => expect(await readFile(join(dir, "result"), "utf8")).toBe("lazy"));
 			} finally {
 				if (fd >= 0) closeSync(fd);
@@ -778,7 +782,10 @@ describe('restart needed (decision "A base change answers restart needed")', () 
 			await app.baseWatched;
 			const base = app.web!.base;
 			expect((await app.applyChanges(context)).restartNeeded).toEqual([]);
+			// Its watches deliver the edit's event (macOS starts them on a thread of its own).
+			await settleFileEvents();
 			await writeFile(join(dir, "dep.ts"), "export const v = 2;\n");
+			await settleFileEvents();
 			await waitFor(() => expect(app.plugins.state.value.base).toEqual([join(dir, "dep.ts")]));
 			const result = await app.applyChanges(context);
 			expect(result.restartNeeded).toEqual([join(dir, "dep.ts")]);
@@ -788,6 +795,27 @@ describe('restart needed (decision "A base change answers restart needed")', () 
 			]);
 			// The page keeps the base it started with: a restart builds the new one.
 			expect(app.web!.base).toBe(base);
+		} finally {
+			await app.close(context);
+		}
+	});
+
+	it("answers a file only a lazy chunk of the page's base read: restart needed", async () => {
+		const dir = realpathSync(await tempDir());
+		await writeFile(join(dir, "main.ts"), 'globalThis.load = () => import("./lazy.ts");\n');
+		await writeFile(join(dir, "lazy.ts"), "export const v = 1;\n");
+		const { app } = await testApp({
+			kinds: { server: { platform: "node" }, web: { platform: "browser" } },
+			web: { entry: join(dir, "main.ts"), page: () => "<p/>", public: true },
+		});
+		try {
+			await app.baseWatched;
+			// Its watches deliver the edit's event (macOS starts them on a thread of its own).
+			await settleFileEvents();
+			await writeFile(join(dir, "lazy.ts"), "export const v = 2;\n");
+			await settleFileEvents();
+			await waitFor(() => expect(app.plugins.state.value.base).toEqual([join(dir, "lazy.ts")]));
+			expect((await app.applyChanges(context)).restartNeeded).toEqual([join(dir, "lazy.ts")]);
 		} finally {
 			await app.close(context);
 		}
@@ -827,10 +855,10 @@ describe('restart needed (decision "A base change answers restart needed")', () 
 					`const fd = openSync(${JSON.stringify(pipe)}, "r+");`,
 				],
 				[
-					`const holders = () => readdirSync("/proc").filter((pid) => /^\\d+$/.test(pid) && Number(pid) !== process.pid).some((pid) => { try { return readdirSync("/proc/" + pid + "/fd").some((each) => { try { return readlinkSync("/proc/" + pid + "/fd/" + each) === ${JSON.stringify(pipe)}; } catch { return false; } }); } catch { return false; } });`,
+					`const holders = () => readdirSync("/proc").filter((pid) => /^\\d+$/.test(pid) && Number(pid) !== process.pid).some((pid) => { try { return readdirSync("/proc/" + pid + "/fd").some((each) => { try { return readlinkSync("/proc/" + pid + "/fd/" + each) === ${jsString(pipe)}; } catch { return false; } }); } catch { return false; } });`,
 					"while (!holders()) await new Promise((resolve) => setTimeout(resolve, 10));",
 					`await writeFile(${JSON.stringify(helper)}, "export const v = 2;");`,
-					`const applies = Promise.all([started.applyChanges(context), started.applyChanges(context)]).then((all) => all.map(({ restartNeeded }) => restartNeeded.includes(${JSON.stringify(helper)})));`,
+					`const applies = Promise.all([started.applyChanges(context), started.applyChanges(context)]).then((all) => all.map(({ restartNeeded }) => restartNeeded.includes(${jsString(helper)})));`,
 					'const early = await Promise.race([applies, new Promise((resolve) => setTimeout(() => resolve("waiting"), 300))]);',
 					// The scan gets the file (the pipe replaced by a regular file for the watcher's later reads).
 					`unlinkSync(${JSON.stringify(pipe)}); await writeFile(${JSON.stringify(pipe)}, "export {};"); writeSync(fd, "export {};"); closeSync(fd);`,
@@ -888,7 +916,7 @@ describe('restart needed (decision "A base change answers restart needed")', () 
 			await app.baseWatched;
 			expect(app.plugins.state.value.base).toEqual([join(dir, "main.ts")]);
 			await writeFile(join(dir, "main.ts"), "export const fixed = 1;\n");
-			await new Promise((resolve) => setTimeout(resolve, 200));
+			await settleFileEvents();
 			const result = await app.applyChanges(context);
 			expect(result.restartNeeded).toEqual([join(dir, "main.ts")]);
 			expect(app.plugins.state.value.base).toEqual([join(dir, "main.ts")]);
@@ -939,13 +967,11 @@ describe("installs", () => {
 		await writeFile(join(tools, "npm.mjs"), "process.exit(0);");
 		const repository = await gitRepository(
 			"echo",
-			{ "package.json": JSON.stringify({ name: "@bob/echo" }), "server.ts": ECHO_SERVER },
+			{ "package.json": JSON.stringify({ name: "echo" }), "server.ts": ECHO_SERVER },
 			"v1",
 		);
 		const { app, dataDir } = await testApp({ install: { npmCommand: [process.execPath, join(tools, "npm.mjs")] } });
-		expect(await app.plugins.install({ kind: "git", git: repository.url, ref: "v1" }, context)).toEqual([
-			"@bob/echo",
-		]);
+		expect(await app.plugins.install({ kind: "git", git: repository.url, ref: "v1" }, context)).toEqual(["echo"]);
 		expect(await readdir(join(dataDir, "plugins"))).toEqual(["echo"]);
 		expect(app.plugins.state.value.set).toBe(true);
 		await app.applyChanges(context);
@@ -958,7 +984,7 @@ describe("export and import per address", () => {
 	it('exports a running worker\'s data without stopping it: the worker packs its own store (decision "App kit naming and export")', async () => {
 		const base = await tempDir();
 		const root = join(base, "plugins");
-		await writePlugin(root, "notes", "@test/notes", NOTES_PLUGIN);
+		await writePlugin(root, "notes", NOTES_PLUGIN);
 		const { app } = await testApp({ root, withWorkers: true });
 		const notes = await app.host.get(Notes, { id: "p1" }, context);
 		await notes.write("before", context);
@@ -985,7 +1011,7 @@ describe("export and import per address", () => {
 	it("refuses the worker's data object to any principal but the server's", async () => {
 		const base = await tempDir();
 		const root = join(base, "plugins");
-		await writePlugin(root, "notes", "@test/notes", NOTES_PLUGIN);
+		await writePlugin(root, "notes", NOTES_PLUGIN);
 		const { app } = await testApp({ root, withWorkers: true });
 		const notes = await app.host.get(Notes, { id: "p1" }, context);
 		const refused = await rejection(
@@ -1001,7 +1027,7 @@ describe("export and import per address", () => {
 	it("exports without a worker under its lock: a hold arriving meanwhile starts the worker after it (review M1)", async () => {
 		const base = await tempDir();
 		const root = join(base, "plugins");
-		await writePlugin(root, "notes", "@test/notes", NOTES_PLUGIN);
+		await writePlugin(root, "notes", NOTES_PLUGIN);
 		const { app, dataDir } = await testApp({ root, withWorkers: true });
 		const notes = await app.host.get(Notes, { id: "p1" }, context);
 		await notes.write("one", context);
@@ -1040,7 +1066,7 @@ describe("export and import per address", () => {
 	it("leaves a failed address failed after an export (recheck N5)", async () => {
 		const base = await tempDir();
 		const root = join(base, "plugins");
-		await writePlugin(root, "notes", "@test/notes", NOTES_PLUGIN);
+		await writePlugin(root, "notes", NOTES_PLUGIN);
 		let failing = false;
 		const { app } = await testApp({
 			root,
@@ -1077,7 +1103,7 @@ describe("export and import per address", () => {
 	it("round-trips a worker's documents, tables and files; refuses an existing address", async () => {
 		const base = await tempDir();
 		const root = join(base, "plugins");
-		await writePlugin(root, "notes", "@test/notes", NOTES_PLUGIN);
+		await writePlugin(root, "notes", NOTES_PLUGIN);
 		const { app, dataDir } = await testApp({ root, withWorkers: true });
 		const notes = await app.host.get(Notes, { id: "p1" }, context);
 		await notes.write("buy milk", context);
@@ -1113,8 +1139,8 @@ describe("export and import per address", () => {
 	it("carries the server's records and rows of the address: copied, refused, replaced and deleted with it", async () => {
 		const base = await tempDir();
 		const root = join(base, "plugins");
-		await writePlugin(root, "notes", "@test/notes", NOTES_PLUGIN);
-		await writePlugin(root, "meta", "@test/meta", META_PLUGIN);
+		await writePlugin(root, "notes", NOTES_PLUGIN);
+		await writePlugin(root, "meta", META_PLUGIN);
 		const { app, dataDir } = await testApp({ root, withWorkers: true });
 		const meta = await app.host.get(MetaStore, {}, context);
 		const notes = await app.host.get(Notes, { id: "p1" }, context);
@@ -1154,8 +1180,8 @@ describe("export and import per address", () => {
 	it("orders an import and a delete around the server's one commit: undone before it, kept after an unknown outcome", async () => {
 		const base = await tempDir();
 		const root = join(base, "plugins");
-		await writePlugin(root, "notes", "@test/notes", NOTES_PLUGIN);
-		await writePlugin(root, "meta", "@test/meta", META_PLUGIN);
+		await writePlugin(root, "notes", NOTES_PLUGIN);
+		await writePlugin(root, "meta", META_PLUGIN);
 		const { app, dataDir } = await testApp({ root, withWorkers: true });
 		const projects = join(dataDir, "workers", "project");
 		const textOf = async (id: string) => {
@@ -1216,13 +1242,14 @@ describe("export and import per address", () => {
 /**
  * Runs a start script in `dir` (a child Node process, the script its entry: what the kit scans): `head` at its top, a
  * server started with an empty plugins root (`started`, its reports in `errors`, `named()` the base files its marks name
- * by file name, `until(files)` waiting until they are `files`: comma-separated, `none` for none),
- * then `body`; what it printed, by line.
+ * by file name, `until(files)` waiting until they are `files`: comma-separated, `none` for none, `settle()` waiting
+ * until its watches deliver an edit's events: `FileEvents`), then `body`; what it printed, by line.
  */
 async function runStart(dir: string, head: readonly string[], body: readonly string[]): Promise<string[]> {
 	await mkdir(join(dir, "plugins"));
 	const app = fileURLToPath(new URL("../../../src/node/app/index.ts", import.meta.url));
 	const ctx = fileURLToPath(new URL("../../../src/context/index.ts", import.meta.url));
+	const events = fileURLToPath(new URL("../file-events.ts", import.meta.url));
 	await writeFile(
 		join(dir, "start.ts"),
 		[
@@ -1231,7 +1258,11 @@ async function runStart(dir: string, head: readonly string[], body: readonly str
 			`import { basename } from "node:path";`,
 			`import { BACKGROUND_CONTEXT as context } from ${JSON.stringify(ctx)};`,
 			`import { startServer } from ${JSON.stringify(app)};`,
+			`import { FileEvents } from ${JSON.stringify(events)};`,
 			...head,
+			// Made before the server watches anything; `settle()` waits until its watches deliver an edit's events.
+			"const fileEvents = new FileEvents();",
+			"const settle = () => fileEvents.settle();",
 			"const errors: { kind: string }[] = [];",
 			'const named = () => started.plugins.state.value.base.map((path) => basename(path)).join(",") || "none";',
 			"const until = async (files: string) => { while (named() !== files) await new Promise((resolve) => setTimeout(resolve, 20)); };",
@@ -1242,6 +1273,7 @@ async function runStart(dir: string, head: readonly string[], body: readonly str
 			"}, context);",
 			...body,
 			"await started.close(context);",
+			"await fileEvents.close();",
 		].join("\n"),
 	);
 	const { stdout } = await promisify(execFile)(

@@ -42,7 +42,6 @@ describe.each(["v1", "v2"] as const)("counter fixture labels with contract %s", 
 		const dir = await writePlugin(
 			await tempRoot(),
 			"counter",
-			"@test/counter",
 			counterPlugin({ code, placement: "server", contract, accepts: true }),
 		);
 		const plugin = await testPlugin(

@@ -377,7 +377,8 @@ type SubmissionDraft = {
       readonly whenIdle?: "reject";
       /** `keep`: a conversation abort or abort cascade leaves the input queued (section 6). */
       readonly onAbort?: "withdraw" | "keep";
-      readonly entry?: never;
+      /** Place the input as this entry (`{ kind, data? }`); default `pi.user` without data; `pi.` kinds are reserved for pi core. */
+      readonly entry?: InputEntry;
     }
   | {
       readonly type: "write";
@@ -3013,7 +3014,7 @@ of its own (section 2.2). Neither checks who calls it.
 **Storage.** A key's state lives in the task's memos (section 5.2) under
 `pi.signal.<signal name>/<key>`: `{ version, value }`, with `consumed: true`
 once a wake used it, or `{ expired: true }`. Signal names contain no `/`, so
-names never collide; the `pi.` memo prefix belongs to the Harness. Memos have
+names never collide; the `pi.` memo prefix belongs to pi core (section 12, "Reserved `pi.` names"). Memos have
 the lifetime a signal needs: kept through checkpoints, reconciliation,
 handover, and migration, dropped with the terminal or `completing` state.
 Within one transaction every write to a task record (a delivery, the consumed
@@ -3122,7 +3123,8 @@ and data; its entry gets the Harness clock's timestamp at placement.
 An input is placed as one entry whose `model` is the user message of its
 `content`: a `pi.user` entry, or, with `entry: { kind, data }`, an entry of that
 kind carrying that data. Only `kind` and `data` are taken from `entry`; admission
-rejects a kind that is not a non-empty string or starts with `pi.`. Nothing in
+rejects a kind that is not a non-empty string; `pi.` kinds are reserved for pi
+core by convention (section 12, "Reserved `pi.` names"). Nothing in
 the Harness reads input entries by kind; context, compaction, and run
 accounting go by `model` and the submission records.
 
@@ -3346,6 +3348,7 @@ type PromptInput<Tool extends ToolRegistration = ToolRegistration> = {
 };
 
 type PromptSection<Tool extends ToolRegistration = ToolRegistration> = {
+  /** Unique in its extension, never empty; a tagged section's key is its tag, an untagged one's any text. */
   readonly key: string;
   render(input: PromptInput<Tool>, context: Context): string | undefined | Promise<string | undefined>;
   /** Default true: wrap the text as `<key>\n...\n</key>`. */
@@ -3436,8 +3439,10 @@ Rules:
   `tasks()` includes them, and nothing uninstalls or replaces them. Any
   extension registers hooks against them.
 - Tool names and section keys are unique within one extension; across
-  extensions they may repeat. Section keys match `^[a-z][a-z0-9_-]*$`, and the
-  key `instructions` is reserved for the agent's instructions (below).
+  extensions they may repeat. A section key is never empty; a tagged section's
+  key matches `^[a-z][a-z0-9_-]*$` (it becomes the tag), an untagged one's
+  (`tag: false`) is any text, such as a file's path. The key `instructions` is
+  reserved for the agent's instructions (below).
 - Task names are unique across the built-in tasks and every installed
   extension. `install()` validates the registry as it would be after the
   replacement, including the rules above, and throws without publishing
@@ -4176,7 +4181,8 @@ and its children are kept (section 5.4).
 
 A tool awaiting `executeTool()` with `wait: true` holds its invocation for as
 long as the nested call takes, also while that call is parked. Only a tool
-that parks on its handles lets the Session go idle:
+that parks on its handles lets the Session go idle, as code mode does for a
+script waiting on parked calls (section 7.6):
 
 ```ts
 type ResearchCheckpoint = { done: TaskId[] };
@@ -4873,8 +4879,10 @@ A conversation's prompt varies through its extension selection, its
 skills does not select the skills extension, and a cwd section renders
 `input.env.cwd`; no section checks whether it runs in a subagent.
 Renderers must be deterministic for equal inputs: any change in rendered text,
-such as an embedded timestamp, appends a system delta and invalidates provider
-prompt caches.
+such as an embedded timestamp, appends a system delta. That delta always costs
+tokens; on providers with mid-conversation system messages it follows the
+earlier messages and the cached prefix holds, while pi-ai folds it into the
+leading system prompt for the others, which can invalidate their prompt caches.
 
 Replay applies messages in transcript order. Non-empty `content` appends
 instructions. A section string adds or replaces that name without moving an
@@ -4882,12 +4890,20 @@ existing section; `null` removes it, and a later re-addition appends it to the
 ordered section map. Within one message, tool removals happen before additions,
 so a same-name replacement gets the new declaration and position.
 
-Preparation compares both values and order. If values can be patched without
-changing order, it emits the minimal patch. If shown and desired section order
-differ, one commit appends two `pi.system` entries: the first removes every
-shown section with `null`, and the second re-adds every desired section in
-desired order. This makes order-only changes and deletion/re-addition between
-requests replay exactly; merely restating equal values is insufficient.
+Preparation compares section values, not their order. It emits the minimal
+patch: each changed or new section's text and `null` for each section gone, in
+one `pi.system` entry, or nothing when the values are equal. A section keeps the
+place the model has it in, also when its value changes; one that is new, or
+comes back after a removal, appends. So between baselines the model may see the
+sections in the order they appeared rather than in the agent's order. Restoring
+that order would take removing every section and re-adding all of them, which
+re-sends the whole prompt (thousands of tokens kept in context until the next
+compaction) for no change in meaning; the next baseline restores it.
+
+```ts
+// shown: { a, c }; desired, in the agent's order: { a, b, c }
+{ sections: { b: "<b>…</b>" } } // one patch; replay shows a, c, b
+```
 
 A PR #9548 `SystemMessage` is always a patch, not a reset: it cannot remove
 previous `content` or restore section order merely by restating current values.
@@ -4896,23 +4912,24 @@ the case when the active context has a head marker and no `pi.system` entry
 was appended after that marker (has a higher ID), the new
 `pi.system` entry adds `ContextEdit` omissions for every earlier `pi.system`
 entry still retained after the cut. Its own message is then a complete baseline
-containing every desired section in order and every effective tool declaration.
+containing every desired section and every effective tool declaration, in the
+agent's order.
 Model-context replay sees the new baseline instead of the omitted retained
 deltas. Preparation writes this baseline even when it restates the replayed
 values, so every later preparation finds a `pi.system` entry after the marker.
-Head rebaselining takes precedence over ordinary order/value patching.
-Without a head cut, an order mismatch uses the two-entry remove/re-add sequence
-above; only when order already matches does preparation emit the minimal changed
-values and `null` removals.
+Head rebaselining takes precedence over the minimal patch.
 
-Tool changes are planned separately and ride on the last planned entry, or on
-one entry of their own when sections are unchanged. Declarations are compared
-with pi-ai `declarationsEqual()` and written with `toToolDeclaration()`, so
-application metadata never enters the transcript. A changed declaration is
-removed and re-added in the same message. Replay keeps retained tools in place
-and appends additions; when that would not yield the desired order, the message
-removes every offered tool and re-adds the desired tools in order. A head
-rebaseline adds every desired tool.
+Tool changes ride on the section patch's entry, or on one entry of their own
+when sections are unchanged. They are pi-ai's `getToolStateChanges()` between
+the offered tools and the desired ones, as the coding agent declares them:
+declarations are compared with `declarationsEqual()` and written with
+`toToolDeclaration()`, so application metadata never enters the transcript; a
+new declaration is added, a gone one removed, and a changed one removed and
+re-added in the same message. Order is not compared either: replay keeps the
+offered tools in place and appends additions (a changed declaration moves to
+the end), so the same tools in another order send nothing, and the offered
+order may differ from the agent's until the next baseline. A head rebaseline
+adds every desired tool.
 
 The rendered strings stored in historical `SystemMessage.sections` remain
 authoritative even if the current renderer changes. Pi-ai decides whether to
@@ -4988,7 +5005,23 @@ TypeScript declarations, ungrouped tools first, then every namespace a selected
 extension declares (`Extension.namespace`; a tool several extensions name belongs
 to the first one's), by name, as `## <name>` and its one-line description, listed
 also while it has no tools (an MCP server waiting for sign-in) and without tool
-counts, so the section changes only with the declared tools. Deferred tools are
+counts, so the section changes only with the declared tools. A tool may declare a
+namespace of its own (`ToolRegistration.namespace`), over its extension's: one
+extension then groups its tools in several namespaces (one per MCP server). Such a
+namespace is listed only while one of its tools is there, so it comes and goes with
+its tools: the section changes then, as it does when an extension comes or goes. An extension also
+declares namespaces without tools of its own (`Extension.namespaces`). A namespace marked `pending`
+(its tools may still arrive: an MCP server connecting) is listed as connecting and goes into the
+start data: the script's undeclared members under it call `<namespace>__<tool>` by name (the
+namespace matched and the tool part kept as written), as a nested call with `executeTool()`'s
+`namespace`. Such a call resolves among the namespace's tools (`<namespace>__*`): the exact name, else
+the one that differs only in case and punctuation; it runs, its hooks see it, and its checkpoints
+record it (`tool`) under the tool's name. Not resolving while the namespace is pending (the first
+declaration of its name decides), it parks (`sleeping`, phase `call`, until a memoized minute from its
+first park) instead of failing; every registry change wakes it to resolve again. It fails
+`tool_unavailable` once the namespace is no longer pending (naming the namespace's tools) or the minute
+is over (saying it is still connecting). A nested result says whether the tool
+declares `structuredOutputSchema` (`structured`), which decides what the script gets. Deferred tools are
 never declared there. Declarations fit an inline budget of 3000 estimated tokens:
 every namespace places its cheapest tool before any places a second, and what does
 not fit is said so and found with `searchTools()`. A namespace's `instructions`
@@ -5065,7 +5098,8 @@ attempt replays the script.
 
 A rerun (`execute()` after recovery) returns a stored `result` without a VM.
 Otherwise it ends the call with a stored error result, admitting no new nested
-call, when the module version differs or the deadline passed; it starts the VM
+call, when the module version differs or the deadline passed ("Script timed out: its
+deadline passed while it was not running."); it starts the VM
 from `start` and does the same when the fingerprint the VM reports differs, before
 delivering or reattaching anything. It then delivers the journal in order, each
 entry once the VM has issued its call; a tool's result comes from its nested
@@ -5089,6 +5123,94 @@ has its outcome. A script that ends before using every entry
 is otherwise fine: the live run ended there too. A count the replay acknowledges
 but the journal lacks is recorded with the first live commit. Nested calls admitted before the restart may
 resume on their own whatever the rerun decides; the call's cleanup aborts them.
+
+**Parking.** A script that waits on nothing but parked nested calls holds no
+invocation: the call parks (section 7.3), and a wake replays the script. Example:
+`await Promise.all([tools.deploy({ env: "a" }), tools.deploy({ env: "b" })])`
+where a `beforeTool` gate parks both calls until a person approves them: once
+both slots are `sleeping`, the code mode call stops its VM and parks with
+`{ kind: "wait", on: [taskA, taskB], policy: "any" }`, and `wake()` is inactive
+until an answer comes. The call parks when all of this holds at once:
+
+- the VM is idle having processed every result delivered to it and issued no call
+  since its last acknowledgment;
+- nothing is being journaled: no result waits for its journal commit, no
+  acknowledged count for its recording, and no commit is in flight;
+- every call the VM issued is launched, and every call still without a result is a
+  live nested call whose handle code mode holds (`executeTool(..., { key, wait:
+  false })`) and whose `pi.live` slot is `sleeping` or `waiting`. A global still
+  answering, a model call waiting for its slot, a call being admitted, and a
+  nested call whose slot is `pending`, `running`, or `done` (a `completing` call
+  included) keep the script running;
+- the call is not aborted, its run is not finished, and its replay is done.
+
+The rule reads the slot, not the task: a call parked at its gates keeps its slot
+`sleeping` while a wake, a registry publication, or open runs its gates again
+before intent (intent sets the slot `running`, section 8.2), so its task runs
+while its slot says `sleeping`. Parking then is safe: a call that ends wakes the
+parked code mode call, and one whose gates sleep again, on another key or the
+same, leaves it parked. A rule by task status would keep the script running
+through that pass, and a gate that sleeps again writes no slot change that could
+end it. The slot is read as the watch below last delivered it: a park on a call
+whose intent has landed since only costs one replay when the call ends.
+
+Code mode reads the slots from one watch of `pi.live`, armed once the script
+first waits only on nested calls and stopped when the attempt ends; each slot is
+found by its task ID (the slots' task IDs ascend, section 8.2). A commit whose
+operations set no nested slot `sleeping` or `waiting` (running output, details, a
+call that starts or ends) is dropped by its operations. The rule is checked when
+a call is admitted, after a journal commit, and after a commit that may have
+parked a call, synchronously once the watch is armed: the calls not yet seen
+parked are read in order up to the first that is not, so each call is read about
+once whatever order they park in, and once all were seen, all are read again
+before the park is decided. A sequential script of fast calls reads one slot per
+call and 200 parallel calls one in all; a script that never waits only on nested
+calls arms no watch, and one that never parks is never replayed.
+
+The first decision to park wins, at the point the whole rule holds: stopping the
+VM finishes the run, so from then on nothing is launched, journaled, or
+delivered, results that still arrive are dropped (the next attempt reads them by
+key), and no `result` is written. Parking aborts no nested call and not the
+call's own context; a Stop that arrives meanwhile still aborts the call. A
+nested call that wakes or ends after the decision only makes the wait end at
+once (section 5.5).
+
+A wake runs `execute()` again (section 8.4), which replays the script as a rerun
+does: the journal in its committed order, then the held calls checked against
+their keys. The held calls whose nested call is already terminal ended while no
+VM ran, so no VM has observed them. Which ended is read at one point: the keys'
+tasks first, then their records together in one transaction, so the batch is a
+state that existed. They are journaled and delivered
+first, in one batch, in the order their tasks ended (`endedAt`, then call ID for
+calls that ended at the same time); the others launch after them. So with
+`Promise.race(calls)`, of two calls answered while the script was parked the one
+answered first wins. The script then goes on and may park again, on the calls
+still outstanding and those it made since. Every park and wake costs one replay
+of the journal, never of a completed nested call's effect.
+
+A script with `timeout_ms` parks only with a timer beside its calls, since a park
+is a sleep or a wait, not both: its first park creates a `pi.codemode.deadline`
+task owned by the call, under the key `deadline`, sleeping until the start data's
+`deadline`, and every park adds it to `on`; the deadline is the original one,
+never moved by a park. When it fires, the call wakes, finds its deadline passed,
+and ends before starting a VM, with "Script timed out: its deadline passed while
+it was not running." as the script's own failure; nothing runs again, and its
+cleanup aborts the parked nested calls. As for any failed script, the result lists
+the calls already made ("they are not undone"), in its text and its `details`:
+they are read from their nested calls' keyed records at one point, in one
+transaction, a call without a result is `cancelled`, and their truncation notices
+and a note on generated images the script did not show come with them. Its text
+is cut to `max_output_tokens` like any result's, the full text in a file
+(`details.fullOutputPath`). The commit that stores the call's `result`, whatever ends it, first disarms the task
+with a private signal, so a finished call never waits for the timer as
+`completing`; the call finds the task by its key whatever is installed, so a
+reload without the deadline definition disarms it too (the task takes the signal
+when its definition is back). An abort or a failed or cut-off call reaches it by
+the cascade. The task comes with `createCodemodeExtension()`: with the code mode
+tool installed alone, a timed script does not park (an untimed one does), and
+one whose deadline task ended on its own before the deadline came, aborted or
+faulted, stops parking and keeps its VM's own deadline. A timed parked script
+keeps `wake().at` set until its deadline task ends.
 
 ## 8. Built-in tasks
 
@@ -5178,8 +5300,11 @@ type LiveState = {
     attempt: number;
     /** Committed throttled partial of the in-flight response. */
     message?: JsonRepresentation<AssistantMessage>;
-    /** Durable backoff before the next attempt. */
-    retry?: { at: number; error: string };
+    /**
+     * Durable backoff before the next attempt: scheduled `from` (the scheduling commit's `now`), due `at`, so a client
+     * that joins during it can show how much of it has passed.
+     */
+    retry?: { from: number; at: number; error: string };
     /** Provider-side deferred response being polled. */
     deferred?: { pollAt: number };
   };
@@ -5284,18 +5409,18 @@ type CompactionStatus = {
   /** Whether a generation waits for it: a compaction the generation owns. */
   blocking: boolean;
   attempt: number;
-  /** Durable backoff before the next summarization attempt. */
-  retry?: { at: number; error: string };
+  /** Durable backoff before the next summarization attempt: scheduled `from`, due `at`, as `generation.retry`. */
+  retry?: { from: number; at: number; error: string };
 };
 ```
 
 | field | value |
 |---|---|
 | kind | `pi.live` |
-| version | `3` |
+| version | `4` |
 | scope/history/fork | conversation, `latest`, `initial` |
 | `initial()` | `{}` |
-| `migrate()` | from version 1: `reason` of each `compactions` status and of `compactionFailure` renamed `trigger`; from versions 1 and 2: `run.turns` set to `0` where it is missing (section 3.6); `run.first`, `run.afterRun`, `run.yield`, `runFailure.first`, and the parked slot statuses are additions and need no step |
+| `migrate()` | from version 1: `reason` of each `compactions` status and of `compactionFailure` renamed `trigger`; from versions 1 and 2: `run.turns` set to `0` where it is missing (section 3.6); from versions 1 to 3: a pending `generation.retry` and each `compactions` status's `retry` get `from` set to their `at` (the start is unknown: a backoff shown as due); `run.first`, `run.afterRun`, `run.yield`, `runFailure.first`, and the parked slot statuses are additions and need no step |
 | checkpoint | complete base whenever nothing runs: `generation` absent and no `running` tool or nested slot |
 | view mount | `docs["pi.live"]` |
 | created | with every Harness conversation (section 2.2) |
@@ -5483,7 +5608,7 @@ The run's inputs live in `pi.live.run`, not in the task input.
   sent. Only roles count: a `length` answer with only text ends the context,
   while one with tool calls is followed by the error results synthesized for
   its calls (section 2.1), so a continue answers those. Otherwise one commit appends
-  the planned `pi.system` entries and moves to `request` with the new tail as
+  the planned `pi.system` entry, if any, and moves to `request` with the new tail as
   `cutoff`, the agent's model and thinking level, and the settings' stream
   options. These stay fixed for this request attempt; a retry prepares again. `compacted` carries over to
   `request`, `retry`, `poll`, and the next `prepare`.
@@ -5494,7 +5619,7 @@ The run's inputs live in `pi.live.run`, not in the task input.
   appended after the head marker (all qualify without one) and whose usage is
   nonzero: pi-ai `calculateContextTokens()` of its usage, plus pi-ai
   `estimateMessageTokens()` of every context message after it and of the planned
-  system messages. Its request included the marker, because a head is placed
+  system message. Its request included the marker, because a head is placed
   only while no request is in flight. Without such a message, every message is
   estimated. Both thresholds apply only when range selection finds a cut.
   - Above `contextWindow - reserveTokens`, the blocking threshold: instead of
@@ -5526,7 +5651,7 @@ The run's inputs live in `pi.live.run`, not in the task input.
   the conversion makes immediate. When the host died
   while this request was in flight (the record's `restarts`, section 5.4), the
   attempt failed: that commit also either sleeps at `retry` until
-  `now + retryDelayMs(policy, attempt)`, with `pi.live.generation.retry` saying
+  `now + retryDelayMs(policy, attempt)`, with `pi.live.generation.retry` from `now` saying
   "The host stopped while the model was answering, on attempt N", when the
   retry policy allows another attempt, or settles the inputs `unanswered` and
   ends the run with `runFailure` reason `interrupted` and that text, failing the
@@ -5600,7 +5725,8 @@ The run's inputs live in `pi.live.run`, not in the task input.
   - `error` that `isRetryableAssistantError()` accepts while the settings'
     retry policy allows another attempt (`enabled` and `attempt <= maxRetries`,
     so `maxRetries` counts retries after the first attempt): append the error entry and sleep
-    (section 5.6) until `until = now + retryDelayMs(policy, attempt)` at `retry`.
+    (section 5.6) until `until = now + retryDelayMs(policy, attempt)` at `retry`, with `pi.live.generation.retry`
+    `{ from: now, at: until, error }`.
   - any other `error`, or `aborted` without an abort mark: append the error
     entry, settle the inputs `unanswered` with `model_error`, remove `run` and
     `generation`, and fail.
@@ -5712,10 +5838,11 @@ type ToolTaskCheckpoint =
 type ToolTaskResult = { kind: "model"; entryId: EntryId; control?: ToolControl } | { kind: "nested" };
 ```
 
-`pi.tool` is version 4 and starts at `{ phase: "call" }`; `migrate` gives a
+`pi.tool` is version 5 and starts at `{ phase: "call" }`; `migrate` gives a
 version 1 input `kind: "model"` and keeps a version 2 input (version 3 added
 `unoffered`) and older checkpoints (version 4 added `parked` and the optional
-fields of `execute`), and readers treat a terminal result without `kind` as a
+fields of `execute`; version 5 the nested input's `namespace` and the checkpoints'
+`tool`), and readers treat a terminal result without `kind` as a
 model-issued call's. A call flagged `unoffered` resolves no tool: `call` settles
 it `tool_unavailable` and the abort handler does too. A model-issued call's input stays small
 because the terminal record keeps it; the call is read from the assistant
@@ -5767,7 +5894,10 @@ Below, `{ entryId }` is a model-issued call's result.
   current replay policy, the wake, and the checkpoint, with the slot `running`
   by a deferred commit, and runs `execute()` with `api.wake` and
   `api.checkpoint` set in the same handler: a result settles the call, a park
-  parks it again.
+  parks it again. Code mode parks this way while its script waits only on parked
+  nested calls, and its woken `execute()` replays the script (section 7.6); a
+  crash during that replay leaves `execute` with the wake, and the replay-safe
+  rerun replays again.
 - `execute` is reached only by recovery. When both the stored and the current
   policy, resolved as in `call`, are `safe`, it executes again with the stored
   arguments, wake, and checkpoint, without `beforeTool`, and settles like
@@ -6050,7 +6180,7 @@ Phases:
     as below.
   - `error` that `isRetryableAssistantError()` accepts while the settings'
     retry policy, read at classification, allows another attempt: sleep (section 5.6) until `until = now +
-    retryDelayMs(policy, attempt)` at `retry`, and set the status's `attempt` and `retry`.
+    retryDelayMs(policy, attempt)` at `retry`, and set the status's `attempt` and `retry` (`from: now`, `at: until`).
   - anything else, including a `length` stop, which leaves the summary
     incomplete: fail with `model_error`.
 - `retry` runs once the sleep is due and returns to `summarize` with the next
@@ -7221,7 +7351,7 @@ These are contracts, not invitations to add defensive machinery:
   `admit(tx, draft)`, before its table writes; one submitted outside a commit
   should carry a stable `requestId`, as a rerun after a crash submits it again.
 - **Hook memo names:** hooks share the asking task's memo namespace with the
-  task and other hooks. Prefix memo names; `pi.` is the Harness's.
+  task and other hooks. Prefix memo names; `pi.` is pi core's.
 - **Work before a park:** a crash after a tool's external call and before its
   park is stored reruns a replay-safe `execute()`. Use an idempotency key the
   tool owns, memoized before the call.
@@ -7242,8 +7372,9 @@ These are contracts, not invitations to add defensive machinery:
   registry changes, so its side effects are idempotent, its deadlines are
   memoized, and an approval binds to the arguments it saw.
 - **Awaiting a parked nested call:** a caller awaiting `executeTool()` with
-  `wait: true`, as code mode does, keeps its invocation while the nested call is
-  parked; only parking on handles frees it.
+  `wait: true` keeps its invocation while the nested call is parked; only parking
+  on handles frees it, as code mode does for a script waiting only on parked
+  calls (section 7.6).
 - **A parked call keeps its run busy:** new messages queue and are placed after
   the round; Stop is the way out.
 - **Idle hosts:** a host whose process exits when idle hands its next `at` to
@@ -7293,10 +7424,12 @@ These are contracts, not invitations to add defensive machinery:
   outcome. Never reference a task-scoped document retired by that same outcome.
 - **Raw transcript:** view entries are not model context. Rendering edits,
   display-only entries, and model filtering require the appropriate reducer.
-- **Reserved `pi.` names:** task names, document kinds, and entry kinds starting
-  with `pi.` belong to built-ins by convention. Nothing enforces it; reusing one
-  collides with Harness behavior, such as `pi.system` entries being replayed as
-  system messages.
+- **Reserved `pi.` names:** task names, document kinds, entry kinds, and memo
+  names starting with `pi.` are reserved for pi core: the Harness's built-ins
+  and the pi app built on Durable (its plugins name theirs `pi.<plugin>.<name>`).
+  Others name theirs under a prefix of their own. This is a convention: nothing
+  enforces it, and reusing a built-in name collides with Harness behavior, such
+  as `pi.system` entries being replayed as system messages.
 - **Early resource disposal:** uninstalling or replacing an extension only stops
   new use. Freeing resources immediately can fail calls that are still running.
 - **Guards left out of a selection:** a conversation with an array selection
@@ -7314,11 +7447,18 @@ These are contracts, not invitations to add defensive machinery:
   environment again, with the conversation's current `cwd`, which may differ
   from the first attempt's.
 - **Moving default selections:** a conversation on the default selection changes
-  whenever the settings or the installed extensions change; each change appends
-  `pi.system` entries and misses the provider prompt cache.
+  whenever the settings or the installed extensions change; each change of a
+  section's text or a tool's declaration appends a `pi.system` entry (a change
+  of order alone appends nothing). The entry costs tokens. A section change
+  keeps the cached prefix on providers with mid-conversation system messages;
+  on the others pi-ai folds it into the leading system prompt, which can miss
+  the provider prompt cache. A tool change may rewrite the request's top-level
+  tool list, which can miss it even on a provider with mid-conversation system
+  messages.
 - **Unstable prompt text:** a section renderer whose output changes without a
-  real content change, for example by embedding the time, appends system deltas
-  and defeats provider prompt caching.
+  real content change, for example by embedding the time, appends a system delta
+  at every request: tokens every time, and on providers without mid-conversation
+  system messages a prompt cache miss every time.
 - **Non-cooperative code at close:** close joins every invocation. A task
   handler, tool, or hook that ignores its signal keeps `close()` pending and
   Storage open until it returns; cancelling the close wait does not end it.

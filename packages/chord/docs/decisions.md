@@ -1187,6 +1187,7 @@ validation and copies the v2 kernel added around Delta.
   reading: 23.4 MiB, RSS +121 MB in 15 s). IPC `send()` returns false from about 64 KB yet 623k sends cost +1,035 MB;
   its callback acknowledges the write, not the handler. Rules:
   - At most K=2 unacked `bound`/`state` messages per link; the consumer sends a small `ack` after applying each one.
+    (**Superseded in part** by "Answers go past the window": a hold's first `bound` goes past K, counted.)
   - Ops queued meanwhile are merged per hold; a snapshot replaces them only when the merged ops exceed the member's
     value size (2,000 appends: 46,024 B one by one, 26,021 B merged, 8,035 B as a snapshot; but a member with 500 KB
     of history would cost 508,035 B as a snapshot).
@@ -1541,7 +1542,8 @@ validation and copies the v2 kernel added around Delta.
   split-off session, a replica restored after divergence). Open for the sync layer: a session that never syncs keeps
   every outbox record (trimmed only after Radius acknowledges it), so its outbox grows without bound.
 - **State and job names are restricted too (2026-10-27, slice 6a fix round, under the owner's delegation):**
-  `defineState` and `defineJob` names follow the pattern of object type and table names, `[a-z0-9@/._~-]+`, lowercase,
+  `defineState` and `defineJob` names follow the pattern of object type and table names, `[a-z0-9@/._~-]+` (`~`
+  dropped since: "Names lose `~`", below), lowercase,
   checked at declaration: they become the documents engine's `kind` and keys of job records, where NUL or lone
   surrogates would be truncated or replaced by SQLite.
 - **Slice 6a build reviews (2026-10-27, under the owner's delegation to the reviewers' majority):** two rounds of four
@@ -2103,6 +2105,7 @@ validation and copies the v2 kernel added around Delta.
   is trusted (a plugin's own file). (2) The worker lock on macOS and the BSDs fails closed on a stale lock file, with an
   error naming it (no takeover; Linux and Android use abstract sockets and are unaffected). (3) A route's overhead:
   Opus's two trims, measured again after the `fetch` rework, and the numbers brought to the owner.
+  Point (2) is superseded by "Process locks are kernel locks on macOS and the BSDs" (2026-11-26).
 - **Stale lock files are cleared by the starter (owner, 2026-11-03: "do both"; refines point (2) of "Slice 10 fix
   round, three small points"):** on macOS and the BSDs a worker killed by a signal (the grace's SIGKILL, the start
   timer, a dev supervisor) runs no exit hooks and leaves its lock's socket file; every later start of that address then
@@ -2112,6 +2115,7 @@ validation and copies the v2 kernel added around Delta.
   address's queue, so never two clears of one name at once. A live holder (an older worker still exiting) accepts and
   is kept. One connect per start on macOS and the BSDs, nothing on Linux, Android and Windows. A taker also treats
   `ENOTSOCK` (a non-socket file at the path on macOS) as stale; before it retried until its context ended.
+  Superseded by "Process locks are kernel locks on macOS and the BSDs" (2026-11-26).
 - **A pause of the process is no silence (owner, 2026-11-03; refines "Slice 4a spec decisions"):** after a laptop
   slept, the host's heartbeat timer fires before any I/O is read and found every link silent past `close`: the server
   closed its worker links (and the worker its parent link) though both peers were fine, and p2's session workers
@@ -3212,7 +3216,8 @@ validation and copies the v2 kernel added around Delta.
   `where` and `set`) are specified in the 6a spec; no separate DSL review (owner: the spec review is enough).
 - **Restricted names instead of assigned table names (owner, 2026-10-27; slice 6a spec review blocker 5):** names
   that become SQL names are restricted at declaration (and checked on import) instead of being mapped. Host kinds,
-  object types (every contract, not only stores) and table names use npm package-name characters `[a-z0-9@/._~-]`,
+  object types (every contract, not only stores) and table names use npm package-name characters `[a-z0-9@/._~-]`
+  (`~` dropped since: "Names lose `~`", below),
   lowercase only (SQLite compares identifiers case-insensitively), so plugin-prefixed type names (`@pi/file-history.store`)
   stay valid; the separator is `:`, which they cannot contain, so the rendering `"session:@pi/file-history.store:edits"`
   is injective (`a/b` + `c` and `a` + `b/c` differ) and readable in `sqlite3`. Index names `[a-z0-9_]+`, rendered
@@ -4448,6 +4453,17 @@ From `research/chord-on-durable-objects.md`, adopted for the Chord v2 kernel bec
   member the current grant withholds (a leak, or a protocol error at the snapshot); a conservative back-mapping instead
   withholds whole ticks. `PROTOCOL_VERSION` 4 (D181: what an index means changed; 1242's 3 was deployed).
 
+- **Process locks are kernel locks on macOS and the BSDs (Mario, 2026-11-26; replaces "Stale lock files are cleared
+  by the starter" and point (2) of "Slice 10 fix round, three small points"):** a lock was a socket file in `TMPDIR`:
+  a holder killed by a signal left it and every later take failed; clearing it by "nobody accepts" also removed live
+  holders' files (binding, paused or busy), and another `TMPDIR` was another lock. Now the holder takes an exclusive
+  flock (`O_EXLOCK`) on a directory per name, which the kernel frees with the process: on macOS in `chord-lock/` of
+  `getconf DARWIN_USER_TEMP_DIR`, on the BSDs in `/tmp/chord-lock-<uid>/`; the socket inside only wakes waiters. A
+  release removes the directory, so every take checks that the path still names the directory it locked (device and
+  inode). Nothing is cleared (`clearStaleLock` is gone); `processLockState` reads a lock without taking it. Keys stay
+  32 hex digits, and the lock on Linux, Android and Windows is unchanged; AIX and SunOS have no process locks. For
+  one release a taker also waits for a holder of the previous release on its old socket file.
+
 ## Still valid from `target-design.md`
 
 Documents and the store (async `tx.draft`, keys, tags, eviction, Durable's transaction rule), job sandwich, routines
@@ -4791,3 +4807,506 @@ Everything else from earlier lists is decided (see the entries above and `packag
   (one that never does left that end to the next paged successor).
 - **Live queries keep their required `first`:** a live query runs again whole on every commit that can change it, and
   the bound is what keeps that cheap.
+
+## Answers go past the window (ERNDL-1477, 2026-12-03; the owner: "i want this fixed with super high priority ... we can modify that as well", and after five review rounds "we can't break such chord basics": cut back to the first answer, design first)
+
+- **The problem:** the window (decision "Flow control: an ack-clocked window", K = 2) held back every `bound` and
+  `state` alike. A page opening a view sends several holds; their bindings filled the window and the third waited a
+  round trip for an `ack`. Measured at 100 ms per round trip (perf-open, 2026-12-03): picking a workspace from the
+  switcher (6 holds, 4 follows) bound at 216, 232 and 317 ms and showed its lists' rows at 335, 421 and 437 ms: two
+  round trips of 451 ms waiting for acks; a cold deep link three of 768 ms.
+- **Taken: a hold's first `bound` goes past the window; everything else is the window as it was.** The first `bound`
+  answers a `hold` the consumer sent: it goes at the end of the turn its object went live for it, with every hold of
+  the origin binding for the first time in that turn, after the origin's waiting state (as a call's answer does),
+  counted and acknowledged like any other message; a relay forwards it after its own waiting state, as a call's answer.
+  Whether a binding is the first is decided where the `hold` arrives. A `hold` that names its follows (`hold.follows`,
+  ERNDL-1242; p4's pages send them from ERNDL-1476 on) gets those members' values in that `bound`. Commits, rebindings
+  and the first values of members followed later keep the window, its folding and its turns unchanged.
+- **A relay's re-hold carries `rebind`** (protocol 5): once a `bound` for a relayed hold was forwarded downstream, even
+  empty, every later upstream `hold` of it (a route admitting it again, the path's next link after a drop) is marked,
+  and the provider binds it as a rebinding under its window: one client `hold`, one answer. The relay decides nothing
+  about any window; it records only that it forwarded a `bound`.
+- **A relay forwards a filtered `bound` or `state` empty** (round 7, Astra): a first `bound` whose downstream hold was
+  released while it travelled left no entry, and the relay acknowledged it at once; behind a relay upstream that `ack`
+  credited that relay's oldest message of the origin, another provider's, which then pushed a third message past its
+  window. As for filtered events, the message is now forwarded with no entry and its sender kept in the FIFO, so the
+  downstream's acks, in order, stay the only credit (no new mechanism). Such an empty first `bound` still spends the
+  hold's answer (round 8, Astra): its provider sent it past the window, so the relay marks every later re-hold
+  `rebind`; else a route that denies and admits the hold again while each answer travels would buy one more answer
+  per cycle, with no ack. Only a `bound` from the link the hold is held on, or on which a denial released it (the
+  path's fence record), answers it (round 9, Astra): one from another link answers an earlier hold of the id,
+  released, and had marked a replacement on another worker answered, whose own first `bound` then skipped the relay's
+  waiting state. No new state: the hold's upstream link and the path's fence record say it.
+- **Invariants** (design §3, each with its tests): order (no answer overtakes the waiting state, at the provider and at
+  each relay), bound (per hop at most two messages past the window per client `hold`: its group's waiting state and
+  `bound`; input checked before any work; no state per member or past the turn), fairness (pushes keep the window and
+  its turns), linear cost (an ack of a relayed `bound` passes once over the pending calls; one answer microtask per
+  turn).
+- **Rejected:** batching first bindings per turn alone (the measured holds bind in different turns: still the stall);
+  a larger K (a number with no reason, more stale state buffered for a slow consumer); every `bound` outside the window
+  (reload rebinding storms and admission flaps without backpressure); a byte window or credit messages (decision "Flow
+  control: an ack-clocked window").
+- **Rejected after five review rounds** (the history is in ERNDL-1477 and its reviews): sending more kinds past the
+  window, each needing a classification made at send time with state across turns or hosts. Fresh starts as answers
+  (round 3 found one a rebinding produced passing K; round 4 a follow before the snapshot losing it; round 5 the
+  remembered follows quadratic on unchecked input); rebindings of one turn grouped by a turn-end flag (round 4: an ack
+  split them; round 5: an older group starved); pacing readmissions at the relay (round 2: it could not know the
+  worker's turns, mistook forwarded for answered, kept a closed link, walked its FIFO on acks). Each was a patch on
+  state the window's scheduler did not know; the cut-back keeps only the one answer the latency needs, with written
+  invariants. What it gives up: rows of a `follow` sent after its hold bound wait under the window, up to a round trip
+  when two messages are unacknowledged (a member the hold names, a list paused on a live object included, comes in its
+  first `bound`, which waits for its first outcome, when its hold binds the live instance at the object's own version:
+  ERNDL-1476's follow sets); a worker's re-holds after an upstream drop bind as before (two at once, the rest at the
+  next slot).
+
+## A hold declares its follow set (ERNDL-1476, 2026-12-03; the owner: no derived follow sets, the holder declares them; after seven review rounds, cut back to the common case)
+
+- **The problem:** a followed member runs and crosses the link only while something follows it, and `watch` on a
+  reference that is not live yet waits for its first values before it follows. A page holding a notebook and watching
+  its list sent `hold`, waited for `bound`, then sent `follow` and waited again: two round trips where one would do
+  (measured at 100 ms per round trip, perf-open, 2026-12-03: a notebook from its row 3 round trips, Back 1-2).
+- **Taken: the hold names the members its holder reads.** `host.hold(Type, params, context, { follow })` and
+  `host.get` (`HoldOptions<C>`, `FollowedName<C>`, or `"all"`); the reference follows them for its life as a lease
+  taken before it is placed, the `hold` names them (`hold.follows`, no wire change) and its object counts them as any
+  followed member. `followMembers(ref, members | "all")` adds names to a held reference later; a name that is no
+  followed member throws `invalid/member`. Rejected: a lease sent as its own `follow` right after the hold (an ordered
+  link may deliver it after the provider answered the hold, so the reference went live without the member); a follow
+  set derived from what a view watched (the holder declares what it reads; nothing guesses); a `keepFollowing` option
+  (a page's held entry owns its holders' follows until it is released).
+- **The first answer waits for them in the common case only:** when the holder binds the object's live instance at the
+  object's own version and fingerprint, the reference is hydrated only once each declared member has its first outcome
+  (a value, a failure, or a member its grant lacks), and over a link the provider's `bound` waits likewise and carries
+  them. The wait observes the members (`FirstOutcomes`, a dependent until their first change) and ends at their first
+  outcome or when their instance detaches, the one point every path retiring an instance goes through. Rejected after
+  seven review rounds: the same wait during a restart's drain, a rollback or through a version mapping, which needed
+  demand counted per (holder version, member) across draining and successor attempts and found new holes each round,
+  several also on main. Those holders bind as without a follow set, their members coming by their own start; that part
+  is ERNDL-1490 (promised members during a drain, a rollback or a version mapping), with round 7's cases as its spec.
+- **Where it holds, said plainly:** over a link a reference with a follow set is never live without its declared
+  members (the consumer waits for each replica's first outcome, also when the provider bound at once). On the object's
+  own host outside the common case the reference is live at once and its declared members read `not_ready` until their
+  start. Rejected: waiting locally there too (it needs the version-mapped sources ERNDL-1490 builds). Page code always
+  holds over a link, so pages see the first rule.
+- **Found on the way, fixed on main's paths:** a hold on a draining instance sends its version's mapping, not the raw
+  member; a `follow`'s indexes are read off the version the hold binds, not the replacement's contract; a pending hold
+  does not resend a failure it told.
+
+## A reference that goes away keeps its last state (ERNDL-1536, 2026-12-04; the owner: "access changes and delete do the same thing: sync is kept, async throws, your code decides when to let go")
+
+- **The problem:** a reference that went away threw on every sync access: `ref.member.value`, `ref.granted`, a
+  given-member getter, `at(key).value`. A denial dropped its values ("a denial keeps no value", slice 14's second part
+  (4)) and a release dropped them too ("release drops last values and bindings", in "References are the only
+  indirection"). In p4 a deleted or unlinked thing reaches its holders as a denial, then a release, so one gone thing
+  failed a whole page render or an agent's turn that read several things.
+- **Taken: sync reads keep the last state; async work rejects; events stop; `ref.state` says why.** For a denial and
+  every end alike (released, its object ended, revoked, `gone`, its host closed). The binding keeps what a read of each
+  state member gave then, read before or not (a pointer to the value its member had, no copy; a derive already computed
+  is not computed again, a dirty one computes once), and its last grant, so given members answer by it; a member that
+  never had a value (never live; a followed member nothing followed) throws the end's error, a member failed on its own
+  keeps its error, also one the last grant it saw live lacks (a handle taken before the grant, and a derive over it,
+  read alike; no value of an earlier grant is handed out; a reference never live has no grant to lack it). On an ended
+  reference `watch`, `on`, `followMembers`, calls, keyed reads and a member's source (what derives, routines and
+  re-exposures follow) keep rejecting. A denial is the failed path: its references keep their last values (one `failed`
+  call to watches), over a link the consumer keeps its replicas, and the next allow binds fresh values and the new
+  grant; a second denial for another reason is not told to watches again (any failure after a failure), `ref.state`
+  shows it. Supersedes the two rules quoted above (their entries stay as history).
+- **Memory:** an ended binding keeps a map of plain values (and a `KeyedMemberAt` its key's), never its sources (a
+  source keeps its host's batch, whose report closure keeps the host), instance, replicas or contract; to answer a given
+  member the last live grant lacks, its label and the version's grantable names (the not-granted failure is made when
+  read, its stack made text when a source keeps it: unformatted frames keep the host). It lives as long as whoever keeps
+  the reference object. Cost: each end walks the binding's members once (`ctx.get` references when their call settles).
+- **Where the values come from:** a member's source when it has one; else what the target shows (`followed`), from the
+  instance the reference attached to only, taken once: the reference's sources (and held keys) keep those same values
+  for the derives still reading them, never read again after the target let go (held keys end before their `at(key)`
+  pins go, whose last-holder release would read a dropped mapping). A release takes them before it lets go (a local
+  object may end with it, synchronously); a local object ends its holders while its sealed instance is still shown; an
+  object over a link ends its references before it drops its replicas (unchanged: `Replica.end` drops its value, nothing
+  reads it after).
+- **A live object's derive over a dependency that ended computes on the dependency's last value** and the object
+  stays live, as over a link (the provider's hold ignores a re-exposed member's end). A same-host watch through such a
+  re-exposure still ends with the dependency (routines rely on it to stop); a new one opens at the last value and
+  never moves. **An admission over a reference that ends fails closed:** the source's end still marks what reads it,
+  and the dependency check finds the reference ended.
+- **Rejected:** keeping the values only for an end (a denial would still drop them, and in p4 a deleted thing is
+  denied first); emptying the grant on a denial (given members would vanish while the values stay, and `withTicks`
+  would answer nothing for a thing the code still renders); keeping the `ReferenceSource`s at the end (they pin the
+  host); making `Replica.end` keep its value (the references read the replicas before they end).
+
+## Names lose `~` (ERNDL-1539, 2026-12-06; the owner: "chord's name characters shouldn't allow ~")
+
+- **A restricted name is `[a-z0-9@/._-]`, lowercase** (host kinds, object types, tables, documents, jobs, registries,
+  messages namespaces, store owners): `~` is no name character any more. An app can then use `~` as a delimiter beside
+  names and ids made of them (p4's tab keys, `…~v.<view>`), and the plugin files a published app writes, which spell a
+  name's `/` as `~`, can't collide with another name's file. No name a declaration used held `~`; an archive naming
+  one is refused on import, as any name off the pattern is.
+- **Rejected:** every host choosing a delimiter no name holds by escaping (each host's own escaping, and a published
+  file's `~` stays ambiguous).
+
+## A plugin is a folder of a repository (ERNDL-1542, 2026-12-06; the owner: the host-kind import check is "overzealous and brittle"; relative imports across repositories of a root: "that's fine")
+
+Refines "`chord.plugins` is a package's manifest of plugins" (its convention without the field) and "The plugin
+model, points 3, 4, 5 and 8" (point 3's build check by file kind); "Single-file plugins" and "Contracts come from
+where the plugin's code came from" hold.
+
+- **A root holds repositories.** A root whose own `package.json` has `chord.plugins` is one repository (an app's
+  built-in plugins); else every folder at its top is one, and a top folder `@scope` holds repositories as
+  `node_modules` holds scoped packages. A repository with `chord.plugins` (paths, globs, `!`) is the folders it lists,
+  each with its facet files at its top (a listed folder without one is a problem); without the list it is one plugin,
+  its facet files at its top or, when its top has none, in `src/`; neither is a problem ("no plugin found: list your
+  plugins in chord.plugins"). No `package.json` per plugin folder; a package's `name` plays no role. Gone: subfolders
+  with a `package.json` as plugins by convention, and plugins of contracts only (a contract is a plain file now,
+  copied by whoever imports it).
+- **A plugin is named by its folder's path inside its root** (`notes`, `acme-suite/polls`, `@acme/polls`): segments of
+  `[A-Za-z0-9._-]` (not `.` or `..`), a first one perhaps `@scope`; a folder named otherwise is a problem ("rename the
+  folder"). It is Chord's key everywhere (builds, marks, reload reports, `load`'s names, installs); the first root wins
+  a path, a later root's plugin of the same path is a problem. It is the host's own: an app names what plugins declare
+  its own way (Chord's declared names never derive from it). A published plugin file writes each `/` as `~`.
+- **Dependencies come from the nearest `package.json` at or above the plugin's facet files inside its repository**
+  (the repository's, or the plugin's own in npm workspaces), installed once per **install top**: the nearest directory
+  above it in the repository whose `package.json` lists it in `workspaces`, else its own. Plugins sharing a top are
+  installed together; a changed `package.json` marks every plugin using it.
+- **Builds resolve every file of the root alike.** A relative import may reach any file of the root (the plugin's own,
+  another plugin's, a repository's `shared/`, another repository's): a copy, recorded, so an edit rebuilds every
+  importer; a repository linked into the root from elsewhere counts as the root's (its files are copies like any
+  other); a path out of the root is refused. A bare import from any source file resolves the Node way and must be in
+  the `dependencies` of that file's own nearest `package.json` inside its repository, its files lying in a
+  `node_modules` at or above that `package.json` up to its install top. The app's API rules (versions, per-kind API
+  modules, Chord refused), host packages, `chord.external` and Node builtins are unchanged.
+- **The host-kind import check is removed:** no rule on `.server.ts`/`.web.ts` file names or another kind's facet file
+  reached from a facet, no chain error, no restriction on what a copied file imports. A kind's own API module
+  (`@acme/app/v3/web`) still comes only to that kind's facets, and a browser build still refuses Node builtins.
+- **Installs:** `installPlugin` refuses a root that is one repository (its own `package.json` lists its plugins): a
+  repository put in it would be a folder its list doesn't name, so it would be no plugin (a root that is one repository
+  holds the plugins its own list names, no others). A root whose own `package.json` can't be read lists nothing and is
+  reported. Install marks compare what is installed (the package's bytes with its install top's), not events alone.
+- **Rejected:** a `package.json` per plugin naming it (a plugin's name lived in two places, and a repository of several
+  plugins needed one per plugin); a root option or prefix to tell repositories apart (the root's own `package.json`
+  says it); keeping the host-kind check (file-name conventions a library need not follow, `pdf.worker.mjs`, and a
+  check per import chain for what the API modules already separate).
+
+## A facet is bound to its plugin's directory (ERNDL-1548, 2026-12-07; the owner: "1548 fix it now, seems easy to fix no?")
+
+A plugin's facet script is evaluated with `pluginFile` bound to the plugin's directory, so the same script from
+another directory is another facet. Two roots each hold `reader` with identical source calling
+`pluginFile("notes.txt")`; the first root's wins; it is deleted and an apply runs: the next root's copy is built (the
+same digest) and the host kept the loaded facet, whose `pluginFile` still named the removed directory, and a worker
+saying it runs that digest got nothing shipped.
+
+- **A loaded facet is kept at a reload only for the same digest from the same plugin directory** (`plugin.dir`): the
+  runtime's entries carry the directory beside the digest (a client's registered scripts bind none), and anything else
+  is evaluated again, a changed plugin (its objects restart).
+- **What a worker runs names both** (`runs(host)`, `Runs`: `{ digest, dir }` per plugin), and the rollout's decision
+  compares both (`sameStart` before `ready`, `runsAll` after), so the switched script ships to every worker.
+- **The content digest stays the script's own:** no checkout path goes into it (it is compared across hosts and
+  checkouts; the directory is a property of where a host evaluated it, not of the script).
+- **Only the directory, not every evaluation input:** evaluation also resolves `chord.external` packages from the
+  plugin's package directory, which for one plugin at one directory changes only when a `package.json` appears or goes
+  between the plugin and its repository top, with the script's digest unchanged; not covered, a case no plugin hits.
+- **Stack labels are left as they are:** the stack registry keys a script by `/chord-plugins/<name>/<file>?<digest>`,
+  keeping the first directory registered while any facet of that key lives, so a facet evaluated again for the new
+  directory maps its frames with the old one's folder name, the same name unless a link renamed it.
+
+## Every file a build reads is an input (ERNDL-1586, 2026-12-07; the owner: "fix the build.ts bug seems small")
+
+A facet's source file of an extension `LOADERS` doesn't name (`.txt`, which esbuild loads as text by default) was
+handed to esbuild unread: `server.ts` imports `./message.txt`, the build records only `server.ts`, and an edit of the
+text whose event is lost (the sweep compares only recorded files) leaves the old script running. The build reads every
+own or copied file it lets esbuild load, records its hash, and hands it over with esbuild's own loader for its
+extension (`loader: "default"`, as base bundles' `recordedSources` does). Packages stay unread (an install rebuilds
+them).
+
+## A build memo for test harnesses (ERNDL-1586, 2026-12-07; the owner: "yes on test build cache go")
+
+A test process starts hundreds of servers. Each forks a base child and builds the page's base bundle from cold (a
+~400 ms esbuild of the whole page), all with the same inputs. A `BuildMemo` (`surfaces/build-memo.ts`) is the owner's
+requested harness option, not a test mode of the build: the build is the same, and a harness hands the surfaces of one
+process the base the first of them built.
+
+- **Only a caller that passes one** (`webSurface({ memo })`); without it, nothing changes. Production passes none: a
+  server builds its base once per start.
+- **Kept for the life of the process, by its request:** the entry, platform, prefix, conditions (resolved once by the
+  surface, for the key and the build alike: `NODE_OPTIONS` may change) and tsconfig. A request whose entry lies outside
+  the memo's directories (`under`) is built every time. Nothing is checked before a reuse.
+- **A contract, not a validation** (the owner approved this form on 2026-12-08, after the validation rounds below): the
+  memo's directories (a checkout) do not change while the process runs. Tests edit copies, never the checkout. A harness
+  can detect the contract's likely breach cheaply: `changedInputs()` hashes the kept bases' recorded inputs again
+  (synchronously, for an `exit` listener; `node_modules` skipped: packages change by an install) and names those whose
+  bytes differ or that are gone. p4's harness fails the test process with them (497 files, ~10 ms per process). So a
+  developer's edit made during a run reaches the test processes started after it, and fails the test processes then
+  running whose kept base read the file (at their exit, though their tests passed: their results may come from the old
+  base); the person reruns them. It is a tripwire, not a validation: it detects changed recorded inputs only, not an
+  edit restored before the check, a new file resolution would now prefer, a `package.json`, tsconfig or link change, or
+  an install. Where freshness matters, the checkout's dependencies and resolution metadata stay unchanged during the run
+  as well, under the same contract.
+- **Why no validation (the first build and three review rounds, each with stale bases a fresh build did not give):**
+  - the first build, the build's record of its inputs: a tsconfig's `paths` edited, a link in a directory holding no
+    input retargeted, a workspace relinked with no recorded `node_modules` input, a directory beside an input turned
+    into a file;
+  - round 1, the record and an inferred region around it: a link the build recorded outside the region, a `browser`
+    map in a `package.json` above the directories;
+  - round 2, a closed world walked before the build (every directory under `under`, the resolution paths above it,
+    `package.json` files, install layers and lockfiles): a preferred candidate arriving above the directories, an
+    optional `require` that found nothing, a symlinked `node_modules`, a generated directory linked from elsewhere;
+  - round 3, two rules (no link and no recorded lookup leaving the directories): a `package.json` `main` pointing
+    outside, a template dynamic import of an outside directory, a linked ancestor `package.json` read through its
+    link, a lookup in an unwalked `.git`.
+
+  Each round modelled more of esbuild's resolution, which reports neither the directories it searches nor the
+  manifests it reads, and each left a way through. The contract is correct by construction, far less code, and saves
+  the same (the base check cost ~70 ms per server besides).
+- **The page base only, not the facets** (measured): on `settings-view.test.ts` (33 servers), no memo 36.5 CPU-s;
+  facets only 33.3; the base only 23.8; both 22.0. The base is ~90 % of what a memo saves; facets keep building per
+  server.
+- **Builds under way:** one build per request at a time. A lookup finding one waits, bounded by its own context (a
+  closing surface stops waiting; the build goes on), then looks again: a kept base is taken, a failed build (never
+  kept) is built again by the first lookup, the others joining it.
+- **Rejected:**
+  - validating a kept base (the three rounds above);
+  - a memo inside Chord for every app (no production gain);
+  - memoizing facets (the measurement above);
+  - one process-wide production watcher as the validity (production's base tracking is restart-needed detection,
+    which does not follow a base's resolution metadata, and it is the largest change to the most reviewed code);
+  - esbuild's incremental contexts (they re-resolve, but a rebuild costs 61-94 % of a cold build);
+  - timestamps (the watcher trusts none).
+
+## Lazy page modules (2026-12-10; the owner approved the proposal for the Markdown drawing engines)
+
+The page's base bundle was one IIFE with everything inlined, so a heavy library the base needs only sometimes (KaTeX,
+a diagram renderer, a highlighter: ~590 KB gzipped together) sat in every page load. Now a literal `import("katex")` in
+a page's base code is a chunk of its own, fetched at the first call.
+
+- **How:** esbuild's code splitting. The page's base is built `format: "esm"`, `splitting: true`; each literal
+  `import()` is a chunk under `lazy/` and the modules it shares with the script go into shared chunks both import, so
+  each module runs once (one React). Chunks are content-named, served forever under the surface's prefix (so the page's
+  `script-src` already allows them), and their CSS is folded into the base's stylesheet by esbuild. The page loads the
+  base as `<script type="module">` after the deferred plugins' script (deferred and module scripts run in document
+  order, so the plugins still register before the base runs) and preloads the shared chunks the script imports
+  (`<link rel="modulepreload">`: no request waterfall, and a service worker caching what the page names keeps them).
+  The browser's module map gives one fetch and one instance per chunk.
+- **The script is a module of its own** importing the app's entry (esbuild's `stdin`), resolved as an entry point
+  with its side effects kept: a chunk importing the entry back gets a served chunk of the entry's code (with the entry
+  as esbuild's entry point it imported the unhashed `base.js`, which Chord renames), and an entry in a package with
+  `"sideEffects": false` still runs (a plain import of it would be dropped). Output paths are keyed relative to the
+  build's output root, the outputs' and the metafile's alike, so a base built on Windows serves what it names.
+- **Rules:** a fully dynamic `import(x)` is a build error naming its file and line (esbuild's
+  `unsupported-dynamic-import` made an error), and so is a literal one whose file does not resolve, also when the code
+  catches its failure (`ignored-dynamic-import`): either would load code the build never saw, from no file the surface
+  serves. It holds in everything the base bundles, the packages it imports included (the owner's call, 2026-12-10):
+  before, esbuild left them as runtime imports. No engine in view (KaTeX, Shiki's web bundle, Mermaid) has one; a
+  library that does needs its load made literal, or a decision to refuse only the app's own files. The chunks' inputs
+  are recorded in `BaseInputs` by the same build, so an edit of one answers restart needed like any base code.
+- **Template and conditional targets are esbuild's** (the owner, 2026-12-10, over a parser in Chord to refuse them):
+  `` import(`./langs/${name}.ts`) `` bundles every file the pattern matches and `import(ts ? "./ts.ts" : "./js.ts")`
+  both files, each a chunk and a recorded input; a file added to such a folder later is picked up only by a restart.
+  Refusing them would take a TypeScript- and JSX-aware parse of every input before esbuild rewrites it, a new Chord
+  dependency for an edge of the app's own code.
+- **What engine authors handle:** esbuild hoists a module the script and a chunk share into a shared chunk, which runs
+  before the script's own code, so a module that needs another's side effect (a polyfill) imports it itself; and a
+  chunk whose load failed stays failed in that page until a reload (the module map keeps the failure), so a caller
+  shows the error and offers no retry in place.
+- **Base page code only:** plugins keep their rule (a literal `import()` refused, a computed one a call of the facet's
+  `require`), and a terminal's sandbox base stays one CommonJS script (esbuild inlines its `import()`).
+- **Measured, indicative only** (p4's page with its built-in plugins, headless Chromium, three rounds of 15 loads each,
+  on a loaded machine, not a bench): the time from the base script's arrival to the first render was the same as the
+  IIFE's within the noise (about 130 ms cold, 90 ms warm, both); the page makes the same requests (no chunk without a
+  lazy import).
+- **Rejected:** lazy modules built separately like plugin facets and evaluated with the base's `require` map (keeps the
+  IIFE, but a second module system for the base, and each lazy module's shared imports wired by hand); a route of the
+  app's own serving engine files (its own CSP, caching, restart and release handling).
+
+## A call that committed answers through a change of its admission (ERNDL-1721, 2026-12-11; approved by the owner for another allowed value and a failed source; the denial path approved the same day, below)
+
+Refines slice 14's seal ("Slice 14, second part" (3): "calls rejected `unavailable`, or `forbidden/revoked` for a
+denial").
+
+- **Problem:** a change of an admission seals the attempt and rejected every running call, also one whose write
+  already went through. Kim may make one kind in a session (Session defaults, one per place); her `makeThing` commits
+  the thing, which takes her `make` tick; her `Workspace` hold is readmitted in that commit's flush and her call answers
+  `unavailable: its admission changed`. The thing is stored; a page that retries on `unavailable` makes a second one.
+- **Rule:** a call is committed once a commit under it passed the seal fence (it entered the store's step, or it
+  adopted in memory; a transaction that changed nothing commits nothing). A commit of a call it made on this host
+  counts as its own: the transaction's context names its call chain, and the documents' owner marks every call of it
+  (`DocumentsOwner.committed`, `CallNode.commit`; the walk stops at a call marked already). Another allowed value, or
+  no decision (a failed source), does not cut a committed call: its caller gets what its handler returns, and the new
+  admission holds from the next call on. A call that did not commit is rejected `unavailable` as before.
+- **How:** an admitted attempt gives each call an abort of its own (`withOwnAbortSignal`, linked to the caller's
+  signal), not a link to the attempt's signal: its end aborts them all (their origin the attempt's signal, so a
+  transaction its own end cancelled is still not reported); `Attempt.sealReadmitted` passes by the committed ones. A
+  committed call's ctx stays unaborted, so the calls it waits on (the store's `make`) answer; its own object's
+  transactions after the seal are refused `released` (the fence); the teardown's drain waits for it. Attempts without
+  an admission are unchanged. Over a link nothing changes: a rebuild shows `loading`, which keeps the hold's calls in
+  flight, each answered by the instance it runs on.
+- **The exception is the readmission's alone** (code review round 1, Astra; its recheck): an admitted call stays on its
+  attempt's list until its answer settles, and the object keeps its sealed attempts with such calls until then. Three
+  transitions every path passes end them, hooked there and not per call site (two rechecks found paths that skipped a
+  per-site call): the object's end (`#seal`), a reload's commit (`ChordObject.reload`, for a restart and a retry alike,
+  at once: new code replaces the call's; also while its sealed attempt still drains, its successor parked or waiting for
+  that drain, so a call that would still have answered then answers `released`; a call a readmission spares on a
+  restart's draining old attempt drains with it and ends at its seal; letting a call still in its drain run to that
+  drain's end was a backlog question, done the same day, below), and a denial shown (`#disallow`, which every denial
+  passes: a rebuild's, a parked successor's, one met in a successor's admission parking, a failed object's that follows
+  its admission; superseded the same day: a denial ends nothing of it, "A call that committed answers through a denial"
+  below). A failure of the successor (its factory, a live failure) retires none of the call's code, so it answers, over
+  a link too (Astra's second recheck: a provider's unbind rejected every call of the hold, also a committed one on the
+  previous instance): a served call is a node of the call chain (`ServedCall`), so a commit under it marks it, and an
+  unbind for a failure that is no denial (`Provider.unboundByFailure`) leaves a committed call to answer from its
+  instance; a denial (superseded the same day, below: it leaves it too), a removal and a link's end still reject them
+  all. A seal after an earlier one ends them from a signal its token knows as its own end, so a transaction it cancels
+  is not reported. The link to the caller is released when the answer settles, not at the drain's cleanup: a caller can
+  still cancel a spared call whose handler outlasts the drain. An abort's first cause stays final (`abortFrom` does
+  nothing on an aborted signal): a caller letting go after the seal no longer made a transaction the seal cut look
+  cancelled by its caller (`transaction_cancelled`).
+- **A limit, stated:** a spared call that waits on its own object waits for the successor, whose factory waits for
+  the sealed attempt's drain, which waits for the call: it stalls until `closeTimeout` and fails `released`. A
+  reload routes old work to the old attempt to avoid this; a readmission has no such routing, and no p4 call needs it
+  (`makeThing`'s work after its commit is on the store). A handler answers without waiting on its own object after a
+  write that may change its own access.
+- **The point is the seal fence, not the adoption:** a commit in its SQL step when the admission changed for someone
+  else's reason is durable all the same; its call now answers too (with the step's own refusal, if a step check
+  refuses it).
+- **Not covered, stated:** a denial still rejects a committed call `forbidden/revoked`, here and over a link (the
+  provider rejects the denied hold's calls), as the owner's rule of 2026-11-15 says ("every call made before its
+  caller learnt of the denial"); changing it was a question for the owner (superseded the same day: "A call that
+  committed answers through a denial", below). A commit made for a call on another host does not mark it: the call
+  chain stops at the link.
+- **Rejected:** letting every call of a readmitted attempt run on (a call that did not commit would go on to write
+  elsewhere after its caller was told `unavailable`); marking before the commit's fence (a refused commit would count);
+  one attempt-wide signal with committed calls unlinked from it later (a call's nested contexts captured the signal
+  already). (Design §6, "Admission", "The seal fence".)
+
+## A reload fate is decided when it starts; one fate never stops another (ERNDL-1725; approved by the owner, 2026-12-11)
+
+An apply on a p4 server stopped at its server step with `Cannot read properties of undefined (reading 'beginDrain')`,
+and every object restarted before the throw in that commit stayed draining with its gate closed and no successor
+until the process restarted. Staging decided each object's fate from its state then (live: restart, else retry), and
+the restart cast the object's state to live when its fate started. The fates before it can move it in between, in
+the same synchronous commit: an `end` fate that removes the source an admitted object's admission reads makes it
+readmit, which rebuilds it (`activating`) or, while it lingers, ends it. The restart of an ended object threw; the
+restart of a rebuilt one treated its fresh attempt as the old one.
+
+- **Decided when it starts:** staging plans an end (type removed) or a reload (with the new factory's recorded
+  requests); `ChordObject.reload` decides from the state it finds: live restarts, ended starts nothing (reported
+  `ended`; the next object of the identity starts on the new code), anything else is retried. The cast is gone.
+- **App code inside the start:** a restart stops the old attempt's routines, a retry seals an activating attempt, and
+  both tell the holders; abort listeners and holders are app code, and one may release the last hold, which ends the
+  object. The fate is taken again after them, from where the object stands (ended: nothing starts). A restart
+  registers its old attempt's end, and the release of the old attempt's references (after that end and the
+  successor's bind, or once the successor was abandoned unrun: an abandoned attempt settles its first check), before
+  any holder is told, so each old native closes exactly once.
+- **One owner per teardown:** design §21's table names, for each step of a restart and a retry, who
+  owns the old attempt's drain, its close, and its references and readiness bindings, and what an app callback that
+  moves the object takes over. The fate re-checks after each callback that the object still has the attempt it acted
+  on (not merely that it is not ended) before it replaces it or registers a teardown: a readmission's rebuild during a
+  retry's seal owns the old attempt's close, and its new attempt (on the new code) is the retry. A restart stops the
+  routines before it takes the old attempt over, and `beginDrain` only routes old work: an attempt's close skips its
+  running calls only once `drainCalls` waited for them, so an end that takes the attempt over drains them first.
+- **The handover:** a restart's old references and readiness bindings, and a replaced parked attempt's references,
+  are released once what they belong to ended and the object's current attempt took its own requests (its factory's
+  requests bound, or it was denied or failed) or the object ended, not when the first successor settles, and not at
+  its first dependency check (an admission parked on a loading source settles that before the factory bound
+  anything): a successor replaced before it bound (two reloads while the first one's old attempt drains) passes them
+  on, so the dependency they hold never ends in between. Both were already wrong before this item; it is the same
+  ownership rule.
+  A handover waits for the identity's endings, never the other way round: an attempt waits for those endings before
+  its factory, so an ending that waited for the handover would wait for itself (a parked attempt replaced twice while
+  the first restart's old attempt drained left its successor failing at `readyTimeout`). A replaced parked attempt's
+  close and detach are its ending; only its references wait for the handover.
+- **Contained:** each fate's start and each restart's successor start runs in its own `try`. A throw that reaches it
+  is a fault in Chord (no factory or setup runs there; the app code that does is behind Chord's own catch), and the
+  commit stands, so it must not skip what follows: it is reported (`object_failed`, `broken`) and the fate reported
+  `ended`; a restarted or retried object is removed (holders bind its next object at the commit's wake), an end
+  fate's removal, the step that threw, is not run again; a throw in that removal is reported too. The guarantee is
+  that the other fates and their successors start, not that the failing object is clean. A removal schedules its
+  teardown whatever dropping its column sets does. A readiness released before it started resolves `ready`, so a
+  removed half-restarted object's old attempt ends at once instead of at the drain bound.
+- **Rejected:** keeping the staged fate and checking it at the start only (the rebuilt object would still be drained
+  as if live); deciding by reference counts whether a callback ended the object (host-lifetime objects, job runs and
+  linger have their own rules: the state says it); no containment, relying on the first fix alone (the repo's rule
+  against defensive code; but a fault in this one place takes objects down until a restart: the owner chose
+  containment, 2026-12-11); a `failed` kind in the report (another member every consumer of the report and the
+  workers' crossed report would handle; the owner kept `ended` with `object_failed`, 2026-12-11).
+- **Deferred, then done otherwise:** a throw after the commit began outside the fates (the undeclared-registry
+  report, starting host-lifetime objects of new types, the unbound wake) still rejected the reload plainly; making it
+  reject with `details.committed` so that p4's apply says "restart needed" went to the backlog (the owner,
+  2026-12-11). The owner then chose to contain those steps instead: [ERNDL-1726 Chord: a reload never rejects halfway
+  after its commit: the steps after the fates are contained](https://linear.app/earendil/issue/ERNDL-1726), the next
+  entry.
+
+## A reload never rejects halfway after its commit (ERNDL-1726, 2026-12-11; the owner chose containing the steps over reporting "restart needed", and approved the new `onError` kind)
+
+After ERNDL-1725 contained each fate, three steps of a reload still ran after its commit outside any containment:
+reporting the registries with contributions and no provider, starting the host-lifetime objects of new types, and
+waking the requests waiting for the names the reload serves. A throw in one of them rejected the reload after its
+commit with the steps after it undone: requests taken out of the unbound index never woken, host-lifetime objects
+never started, and p4's apply showed the server step as plainly stopped while the host ran half reloaded.
+
+- **Contained per item** (`ChordHost.#containedStep`), as the fates are: each registry's report, each new
+  host-lifetime object's start, each woken request. A throw that reaches one is a fault in Chord (the app code inside
+  is behind Chord's own catch: `#place` refuses a binding whose bind threw, a hold's start refuses itself), and the
+  next item runs.
+- **What it reports:** a new host-lifetime object whose start threw reports `object_failed { broken }`, as a contained
+  fate does: the same event (an object starting on the new code in a reload threw, and it was removed), which the
+  owner kept under `object_failed` (ERNDL-1725). The report of an undeclared registry and the wake of a request,
+  which no existing kind fits, report the new kind `reload_step_failed { step, name, error }` (`step`: `undeclared`,
+  `wake`; `name` the registry or the name the request waited for): approved by the owner, 2026-12-11 ("onError is
+  fine").
+- **What a throw leaves:** a new host-lifetime object made before the throw is removed, since it may have no attempt.
+  Nothing requests a host-lifetime object (it runs for its contributions and routines), so it stays absent until a
+  request starts it afresh, the next reload starts it (a reload starts every host-lifetime type it serves that has no
+  object), or the process restarts; `onError` has the fault. A request whose wake threw is already out of the index,
+  so it would wait for no one: it lets go of any object its wake took and ends with the error, as a release does with
+  that error (`wakeFailed`: a reference unholds its target; a hold releases its object, is forgotten with the fault
+  and sends `gone` once), so presence lists it on neither side. A registry's missed report is a missed diagnostic
+  only. A throw in that recovery is reported too.
+- **No object waits without an attempt:** `#object` removes the exact instance it made when its first attempt throws,
+  then rethrows that fault (load and bind propagate as before); a throw in that removal is reported apart
+  (`object_failed`), never in place of the first attempt's fault. A new host-lifetime object can be first made by a restart's
+  readiness, before the eager start: the removal is where it is made, not only around the eager start.
+- **A close from `onError`:** an `onError` may close the host during the steps; the eager start stops then, so no
+  object starts that the close would not tear down. A reload asked for from `onError` queues behind this one.
+- **Each wake on its own:** a woken request's wait leaves the clock right before its own wake, inside its step
+  (`UnboundIndex.wakeTaken`): a throw there ends that request only, and a wait its check starts again stays on the
+  clock. A request that ends because its wake threw (`UnboundIndex.endTaken`) has its wait taken off the clock
+  whatever happened before, so an ended request is never reported `unbound_long`.
+- **The waking:** `UnboundIndex.wake(names)` became `take(names)`, which takes the requests out of the index with the
+  names they waited for; the host wakes each, contained.
+- **Not contained:** the commit's batch itself (the served types switching, registries and contributions replaced)
+  is the commit: a throw inside it leaves no consistent state to go on from, and it rejects as before. `load` is not
+  contained either, a decision: a throw after its publication rejects `load` and leaves the host unloaded (`reload`
+  refuses to run), a failed start (p4 closes the host and fails its start). Nothing goes on running half published,
+  which is what the reload's containment exists for.
+- **Rejected:** rejecting with `details.committed` so that p4's apply says "restart needed" (the backlog proposal):
+  the owner preferred that a reload finish what it committed; one new kind for all three steps (a host-lifetime
+  object's start is a contained fate's event, and consumers filtering `object_failed`, p2's terminal worker among
+  them, would miss it); `registry_failed` or `activation_failed` for the others (none fits a woken request, and their
+  meanings would stretch).
+
+## A call that committed answers through a denial (ERNDL-1721, 2026-12-11; the owner approved it)
+
+Refines "A call that committed answers through a change of its admission" above, and the owner's rule of 2026-11-15
+("every call made before its caller learnt of the denial is `forbidden/revoked`").
+
+- **Problem:** a manager's `removeGroup` of the group that gave them Share commits the removal, which denies their own
+  hold of the workspace; the call answered `forbidden/revoked` for a removal that went through.
+- **Rule:** a call that committed answers with its result whatever the change of its admission, a denial included.
+  A call that did not commit is rejected as before: `forbidden/revoked` for a denial, wherever it was. A denial no
+  longer ends the calls an earlier readmission spared: they committed.
+- **How:** a denial seals the attempt as another value does (`Attempt.sealReadmitted` with the `forbidden/revoked`
+  error), and the object keeps the sealed attempt while answers are owed. Over a link a denied hold's unbind leaves a
+  committed served call to its instance (`Provider.unboundByFailure`, which now takes every failure of the object);
+  only a removal of its type and a link's end still reject every call (`Provider.unbound`). The consumer rejects only
+  the calls still waiting for a slot, which never ran. Same host and link answer alike.
+- **A spared call may finish its drain across a reload** (the backlog question of the entry above; the owner asked for
+  it, 2026-12-11): a reload's commit retires the spared calls (`Attempt.retire`) instead of ending them; each ends
+  `released` once its sealed attempt's drain is over (`closeTimeout`), at once when it is (always for a restart: a live
+  object's attempt ran its factory only after that drain), so a call that finishes within the drain answers with its
+  result. Retiring the call adds no wait to the reload commit: the retirement is a step at the sealed attempt's own
+  drain end, which waits only for its handlers. A retry's report still waits for its dependency check, which can follow
+  the old drain. The drain waits for no successor (ERNDL-1725's rule holds). A readmission that app code inside the
+  reload's fate makes (a routine's stop listener, as the ownership table allows) spares calls after the commit's
+  retirement pass: an attempt whose code the reload replaced already (its served type is not the object's) is retired as
+  it is spared (code review round 2, Astra). The object's end still ends them at once.
+- **Not changed:** a route's own admission denial (`RelayedHold.withheld`) still rejects its relayed calls: the relay
+  cannot see whether the call committed upstream. A host's revocation of a principal ends its objects
+  `forbidden/revoked` as before (not an admission change). (Design §6 "A call that committed answers", "What a denial
+  keeps", the watch table; §22.)

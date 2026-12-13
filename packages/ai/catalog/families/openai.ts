@@ -124,9 +124,8 @@ const GPT_6_MODEL_IDS = new Set([
 	"gpt-6.2-sol",
 	"gpt-6.3-astra",
 ]);
-// GPT-6 models that reject reasoning.effort "none", so `off` is unavailable. For GPT-6.2 and 6.3 see
-// https://developers.openai.com/api/docs/models/gpt-6.2-sol
-// https://developers.openai.com/api/docs/models/gpt-6.3-astra
+// GPT-6 models that reject reasoning.effort "none", so `off` is unavailable. For GPT-6.2 and GPT-6.3 see
+// https://developers.openai.com/api/docs/guides/reasoning#reasoning-effort
 const GPT_6_NO_NONE_EFFORT_MODEL_IDS = new Set([
 	"gpt-6-astra",
 	"gpt-6.1-sol",
