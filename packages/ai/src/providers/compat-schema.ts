@@ -572,7 +572,7 @@ export const MistralConversationsCompatSchema = openObject(MistralConversationsC
 const GoogleCompatProperties = {
 	supportsStrictMode: optionalCompatBoolean({
 		description:
-			"Whether the model enforces strict tools through Gemini's VALIDATED function-calling mode. Default: true for model IDs containing gemini-3 or a later version, such as gemini-3-pro or vendor-gemini-4-argon, false otherwise. Set true for Gemini 3+ models served under IDs without the version.",
+			"Whether the model enforces strict tools through Gemini's VALIDATED function-calling mode. Default: true for gemini-helium and model IDs containing gemini-3 or a later version, such as gemini-3-pro or vendor-gemini-4-argon, false otherwise. Set true for other Gemini 3+ models served under IDs without the version.",
 	}),
 };
 
