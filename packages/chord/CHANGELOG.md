@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.10.1] - 2026-12-21
+
 ### Added
 
 - `uuidv7()` from the root: the time-ordered UUIDv7 generator Chord mints incarnations, object instances and job runs with, for apps' own new ids; the ids one process makes sort in the order it made them ([ERNDL-1745 Ids: UUIDv7 for new ids, UUIDv5 for keyed ones; Chord exports uuidv7, /v1 re-exports it](https://linear.app/earendil/issue/ERNDL-1745)).

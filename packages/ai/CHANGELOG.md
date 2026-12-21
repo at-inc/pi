@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.10.1] - 2026-12-21
+
 ### Added
 
 - OpenRouter now lists Google's Nano Banana 3 (`google/gemini-nano-banana-3`) as an image model in the regenerated catalog.
