@@ -14,8 +14,8 @@ function stripPrefix(modelId: string): string {
 export function supportsClaudeMidConvoEffort(modelId: string): boolean {
 	const id = stripPrefix(modelId);
 	return (
-		/^claude-opus-(?:5|5[.-]5)(?:-\d{8})?$/.test(id) ||
-		/^claude-(?:sonnet|haiku)-5[.-]5(?:-\d{8})?$/.test(id) ||
+		/^claude-opus-5(?:[.-][56])?(?:-\d{8})?$/.test(id) ||
+		/^claude-(?:sonnet-5[.-][56]|haiku-5[.-]5)(?:-\d{8})?$/.test(id) ||
 		/^claude-(?:fable|mythos)-5[.-][12](?:-\d{8})?$/.test(id)
 	);
 }
@@ -23,8 +23,8 @@ export function supportsClaudeMidConvoEffort(modelId: string): boolean {
 /** Models that accept system messages and tool changes after the conversation starts. */
 export function supportsClaudeMidConvoChanges(modelId: string): boolean {
 	return (
-		/^claude-opus-(?:4[.-]8|5(?:[.-]5)?)(?:-\d{8})?$/.test(modelId) ||
-		/^claude-(?:sonnet|haiku)-5[.-]5(?:-\d{8})?$/.test(modelId) ||
+		/^claude-opus-(?:4[.-]8|5(?:[.-][56])?)(?:-\d{8})?$/.test(modelId) ||
+		/^claude-(?:sonnet-5[.-][56]|haiku-5[.-]5)(?:-\d{8})?$/.test(modelId) ||
 		/^claude-(?:fable|mythos)-5(?:[.-][12])?(?:-\d{8})?$/.test(modelId)
 	);
 }
@@ -101,11 +101,16 @@ const XHIGH_AND_MAX_EFFORT = [
  */
 export function applyClaudeFamilyRules(model: ChatModel, ctx: ProviderContext): void {
 	if (idIncludesAny(model.id, MAX_EFFORT_ONLY)) mergeThinking(model, { max: "max" });
-	if (idIncludesAny(model.id, XHIGH_AND_MAX_EFFORT)) mergeThinking(model, { xhigh: "xhigh", max: "max" });
-	const isClaude52 = /^claude-(?:fable|mythos)-5[.-]2(?:-\d{8})?$/.test(stripPrefix(model.id));
-	if (model.id.includes("fable-5") || isClaude52) mergeThinking(model, { xhigh: "xhigh", max: "max" });
+	const requiresAdaptiveThinking = /^claude-(?:(?:fable|mythos)-5[.-]2|(?:opus|sonnet)-5[.-]6)(?:-\d{8})?$/.test(
+		stripPrefix(model.id),
+	);
+	if (idIncludesAny(model.id, XHIGH_AND_MAX_EFFORT) || model.id.includes("fable-5") || requiresAdaptiveThinking) {
+		mergeThinking(model, { xhigh: "xhigh", max: "max" });
+	}
 	// Anthropic's models.dev entry does not list Mythos 5.2, so the toggle rule below cannot tell for it.
-	if (isClaude52) mergeThinking(model, { off: null, minimal: null, low: "low", medium: "medium", high: "high" });
+	if (requiresAdaptiveThinking) {
+		mergeThinking(model, { off: null, minimal: null, low: "low", medium: "medium", high: "high" });
+	}
 	if (cannotTurnThinkingOff(model, ctx)) mergeThinking(model, { off: null });
 	if (model.api !== "anthropic-messages") return;
 	const messagesModel = model as Model<"anthropic-messages">;

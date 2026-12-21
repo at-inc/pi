@@ -5,6 +5,7 @@
 ### Added
 
 - OpenRouter now lists Google's Nano Banana 3 (`google/gemini-nano-banana-3`) as an image model in the regenerated catalog.
+- Added Claude Opus 5.6 and Sonnet 5.6 to the Anthropic catalog, including offline builds from older catalog snapshots.
 
 ### Fixed
 
