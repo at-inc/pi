@@ -7,6 +7,10 @@
 - OpenRouter now lists Google's Nano Banana 3 (`google/gemini-nano-banana-3`) as an image model in the regenerated catalog.
 - Added Claude Opus 5.6 and Sonnet 5.6 to the Anthropic catalog, including offline builds from older catalog snapshots.
 
+### Changed
+
+- Updated the Claude Code OAuth request identity to version 2.1.354.
+
 ### Fixed
 
 - Anthropic responses that stop with `model_context_window_exceeded` now end as a `length` stop instead of failing with an unhandled stop reason.
