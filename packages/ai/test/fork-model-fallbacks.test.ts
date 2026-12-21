@@ -95,7 +95,7 @@ describe("fork chat model fallbacks", () => {
 			throw new Error("Unexpected network request");
 		});
 		vi.stubGlobal("fetch", fetch);
-		const [fallback, fable, mythos] = getForkChatModelFallbacks("anthropic");
+		const [fallback, fable, mythos, opus, sonnet] = getForkChatModelFallbacks("anthropic");
 		const existing = { ...fallback, id: "claude-sonnet-5-5", name: "Existing model", custom: true };
 		const { root, catalogPath, dataPath } = fixture([existing]);
 		hydrateModelCatalog(root, catalogPath);
@@ -109,6 +109,8 @@ describe("fork chat model fallbacks", () => {
 			"chat:claude-haiku-5-5": fallback,
 			"chat:claude-fable-5-2": fable,
 			"chat:claude-mythos-5-2": mythos,
+			"chat:claude-opus-5-6": opus,
+			"chat:claude-sonnet-5-6": sonnet,
 		});
 		hydrateModelCatalog(root, catalogPath);
 		expect(readFileSync(dataPath, "utf8")).toBe(first);
@@ -117,7 +119,7 @@ describe("fork chat model fallbacks", () => {
 	});
 
 	it("does not replace a supplied Haiku record or its provider-specific metadata", () => {
-		const [fallback, fable, mythos] = getForkChatModelFallbacks("anthropic");
+		const [fallback, fable, mythos, opus, sonnet] = getForkChatModelFallbacks("anthropic");
 		const supplied = {
 			...fallback,
 			name: "Updated upstream Haiku",
@@ -136,6 +138,8 @@ describe("fork chat model fallbacks", () => {
 			"chat:claude-haiku-5-5": supplied,
 			"chat:claude-fable-5-2": fable,
 			"chat:claude-mythos-5-2": mythos,
+			"chat:claude-opus-5-6": opus,
+			"chat:claude-sonnet-5-6": sonnet,
 		});
 	});
 
@@ -197,7 +201,7 @@ describe("fork chat model fallbacks", () => {
 		validateGeneratedModelData(root);
 		const data = JSON.parse(readFileSync(dataPath, "utf8")) as Record<string, Record<string, unknown>>;
 		expect(data["anthropic-messages"][`chat:${supplied.id}`]).toEqual(supplied);
-		expect(Object.keys(data["anthropic-messages"])).toHaveLength(provider === "anthropic" ? 3 : 1);
+		expect(Object.keys(data["anthropic-messages"])).toHaveLength(provider === "anthropic" ? 5 : 1);
 	});
 
 	it("hydrates only the selected Claude versions from an older pinned catalog", () => {
@@ -223,7 +227,9 @@ describe("fork chat model fallbacks", () => {
 			"chat:claude-haiku-5-5",
 			"chat:claude-mythos-5-2",
 			"chat:claude-opus-5-5",
+			"chat:claude-opus-5-6",
 			"chat:claude-sonnet-5-5",
+			"chat:claude-sonnet-5-6",
 		]);
 		expect(data["anthropic-messages"]["chat:claude-fable-5-2"]).toEqual(fable);
 		expect(data["anthropic-messages"]["chat:claude-mythos-5-2"]).toEqual(mythos);
@@ -248,12 +254,12 @@ describe("fork chat model fallbacks", () => {
 	});
 
 	it("preserves supplied Fable 5.2 metadata instead of replacing it with the fallback", () => {
-		const [haiku, fable, mythos] = getForkChatModelFallbacks("anthropic");
+		const [haiku, fable, mythos, opus, sonnet] = getForkChatModelFallbacks("anthropic");
 		const supplied = { ...fable, name: "Updated upstream Fable", cost: { ...fable.cost, input: 9 } };
 		const { root, catalogPath, dataPath } = fixture([supplied]);
 		hydrateModelCatalog(root, catalogPath);
 		const data = JSON.parse(readFileSync(dataPath, "utf8")) as Record<string, Record<string, unknown>>;
-		expect(Object.values(data["anthropic-messages"])).toEqual([supplied, haiku, mythos]);
+		expect(Object.values(data["anthropic-messages"])).toEqual([supplied, haiku, mythos, opus, sonnet]);
 	});
 
 	it.each(["openai", "azure", "openai-codex"])(

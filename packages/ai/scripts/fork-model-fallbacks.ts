@@ -21,21 +21,27 @@ const EMPTY_SOURCES: CatalogSources = {
 
 // Fable 5.2 and Mythos 5.2 are the same model with the same specifications and pricing; only access differs.
 // https://platform.claude.com/docs/en/models/mythos-5-2/overview
-function getClaude52Fallback(
+function getClaudeFallback(
 	provider: string,
-	family: "Fable" | "Mythos",
+	family: "Fable" | "Mythos" | "Opus" | "Sonnet",
 ): Model<"anthropic-messages"> & { type: "chat" } {
 	const slug = family.toLowerCase();
+	const version = family === "Opus" || family === "Sonnet" ? "5.6" : "5.2";
 	const model: Model<"anthropic-messages"> & { type: "chat" } = {
 		type: "chat",
-		id: provider === "anthropic" ? `claude-${slug}-5-2` : `anthropic/claude-${slug}-5.2`,
-		name: provider === "anthropic" ? `Claude ${family} 5.2` : `Anthropic: Claude ${family} 5.2`,
+		id: provider === "anthropic" ? `claude-${slug}-${version.replace(".", "-")}` : `anthropic/claude-${slug}-${version}`,
+		name: `${provider === "anthropic" ? "" : "Anthropic: "}Claude ${family} ${version}`,
 		api: "anthropic-messages",
 		provider,
 		baseUrl: provider === "anthropic" ? "https://api.anthropic.com" : "https://openrouter.ai/api",
 		reasoning: true,
 		input: ["text", "image"],
-		cost: { input: 8, output: 40, cacheRead: 0.2, cacheWrite: 10 },
+		cost:
+			family === "Opus"
+				? { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 }
+				: family === "Sonnet"
+					? { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 }
+					: { input: 8, output: 40, cacheRead: 0.2, cacheWrite: 10 },
 		contextWindow: 1000000,
 		maxTokens: 128000,
 	};
@@ -64,7 +70,7 @@ function getClaude52Fallback(
 }
 
 export function getForkChatModelFallbacks(provider: string): (Model<"anthropic-messages"> & { type: "chat" })[] {
-	if (provider === "openrouter") return [getClaude52Fallback(provider, "Fable")];
+	if (provider === "openrouter") return [getClaudeFallback(provider, "Fable")];
 	if (provider !== "anthropic") return [];
 	const model: Model<"anthropic-messages"> & { type: "chat" } = {
 		type: "chat",
@@ -104,7 +110,13 @@ export function getForkChatModelFallbacks(provider: string): (Model<"anthropic-m
 	};
 	applyForkModelMetadata(model);
 	applyImageInputMetadata(model);
-	return [model, getClaude52Fallback(provider, "Fable"), getClaude52Fallback(provider, "Mythos")];
+	return [
+		model,
+		getClaudeFallback(provider, "Fable"),
+		getClaudeFallback(provider, "Mythos"),
+		getClaudeFallback(provider, "Opus"),
+		getClaudeFallback(provider, "Sonnet"),
+	];
 }
 
 // pi.dev's published catalog predates GPT-6.2 and GPT-6.3, so hydrated data gets these models from the local catalog definitions.

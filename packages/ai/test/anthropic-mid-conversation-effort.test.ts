@@ -276,7 +276,15 @@ describe("Anthropic mid-conversation effort", () => {
 			getModels("anthropic")
 				.map((model) => model.id)
 				.sort(),
-		).toEqual(["claude-fable-5-2", "claude-haiku-5-5", "claude-mythos-5-2", "claude-opus-5-5", "claude-sonnet-5-5"]);
+		).toEqual([
+			"claude-fable-5-2",
+			"claude-haiku-5-5",
+			"claude-mythos-5-2",
+			"claude-opus-5-5",
+			"claude-opus-5-6",
+			"claude-sonnet-5-5",
+			"claude-sonnet-5-6",
+		]);
 		expect(getModel("openrouter", "anthropic/claude-fable-5.2").compat?.supportsMidConvoEffort).toBe(true);
 	});
 });

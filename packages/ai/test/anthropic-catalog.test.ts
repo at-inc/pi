@@ -10,7 +10,9 @@ const retainedIds = [
 	"claude-haiku-5-5",
 	"claude-mythos-5-2",
 	"claude-opus-5-5",
+	"claude-opus-5-6",
 	"claude-sonnet-5-5",
+	"claude-sonnet-5-6",
 ];
 const removedIds = [
 	"claude-3-5-sonnet-20241022",
@@ -73,6 +75,37 @@ describe("Anthropic catalog selection", () => {
 		expect(catalog.anthropic.chat.find((model) => model.id === "claude-fable-5-2")?.name).toBe("Claude Fable 5.2");
 		expect(catalog.anthropic.chat.find((model) => model.id === "claude-mythos-5-2")?.name).toBe("Claude Mythos 5.2");
 		expect(catalog.anthropic.chat.find((model) => model.id === "claude-haiku-5-5")?.name).toBe("Claude Haiku 5.5");
+	});
+
+	it.each([
+		["claude-opus-5-6", { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 }],
+		["claude-sonnet-5-6", { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 }],
+	] as const)("keeps %s adaptive with or without upstream metadata", (id, cost) => {
+		for (const ids of [[id], []]) {
+			const catalog = buildCatalog([anthropic], sourcesFor(ids), false);
+			const models = catalog.anthropic.chat.filter((model) => model.id === id);
+			expect(models).toHaveLength(1);
+			expect(models[0]).toMatchObject({
+				api: "anthropic-messages",
+				supportsFastMode: false,
+				thinkingLevelMap: {
+					off: null,
+					minimal: null,
+					low: "low",
+					medium: "medium",
+					high: "high",
+					xhigh: "xhigh",
+					max: "max",
+				},
+				compat: {
+					forceAdaptiveThinking: true,
+					supportsMidConvoEffort: true,
+					supportsMidConvoSystemMessages: true,
+					supportsMidConvoToolChanges: true,
+				},
+			});
+			if (!ids.length) expect(models[0]).toMatchObject({ cost, contextWindow: 1000000, maxTokens: 128000 });
+		}
 	});
 
 	it.each([
