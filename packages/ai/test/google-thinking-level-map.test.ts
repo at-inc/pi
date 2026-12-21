@@ -176,6 +176,25 @@ describe("Google thinking level maps", () => {
 		expect(payload.config?.thinkingConfig).toEqual({ includeThoughts: true, thinkingLevel: "MEDIUM" });
 	});
 
+	it.each(googleAdapters)("sends native thinking levels for Gemini Helium on $name", async ({ capture }) => {
+		const levels = {
+			off: null,
+			minimal: "minimal",
+			low: "low",
+			medium: "medium",
+			high: "high",
+			xhigh: "xhigh",
+			max: null,
+		};
+		for (const level of ["minimal", "low", "medium", "high", "xhigh"] as const) {
+			const payload = await capture("gemini-helium", levels, level);
+			expect(payload.config?.thinkingConfig).toEqual({ includeThoughts: true, thinkingLevel: level.toUpperCase() });
+		}
+
+		const omitted = await capture("gemini-helium", levels);
+		expect(omitted.config?.thinkingConfig).toEqual({ thinkingLevel: "MINIMAL" });
+	});
+
 	// Regression test for https://github.com/earendil-works/pi/issues/12184
 	it.each(googleAdapters)("sends xhigh as XHIGH for Gemini 4 models that support it on $name", async ({ capture }) => {
 		const payload = await capture(

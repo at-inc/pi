@@ -82,6 +82,7 @@ describe("google-shared convertMessages — Gemini 3 unsigned tool calls", () =>
 	it.each([
 		makeGemini3Model("google-generative-ai", "google"),
 		makeGemini3Model("google-generative-ai", "google", "gemini-3.6-flash"),
+		makeGemini3Model("google-generative-ai", "google", "gemini-helium"),
 		makeGemini3Model("google-vertex", "google-vertex"),
 	])("preserves tool call IDs for $id via $api history", (model) => {
 		const context = makeContext(model);
@@ -100,6 +101,7 @@ describe("google-shared convertMessages — Gemini 3 unsigned tool calls", () =>
 	it.each([
 		["gemini-3-pro-preview", "google-generative-ai", "skip_thought_signature_validator"],
 		["gemini-4-neon", "google-generative-ai", "skip_thought_signature_validator"],
+		["gemini-helium", "google-generative-ai", "skip_thought_signature_validator"],
 		["gemini-2.5-flash", "google-generative-ai", undefined],
 		["gemini-3-pro-preview", "google-vertex", undefined],
 	] as const)("replays a parallel Codex tool batch on %s via %s", (id, api, signature) => {
@@ -189,6 +191,7 @@ describe("requiresToolCallId", () => {
 		[true, "gemini-3.6-flash"],
 		[true, "randomprefix-gemini-4-argon"], // #12321
 		[false, "vendor-gemini-2.5-flash"],
+		[false, "gemini-helium-custom"],
 		[true, "claude-sonnet-4-5"],
 		[true, "gpt-oss-120b"],
 	] as const)("returns %s for %s", (expected, modelId) => {

@@ -268,6 +268,10 @@ describe("google-shared convertTools", () => {
 		}
 	});
 
+	it("uses validated function calling for strict tools on Gemini Helium", async () => {
+		expect(await capturedFunctionCallingMode(googleModel("gemini-helium"))).toBe("VALIDATED");
+	});
+
 	it("returns undefined for empty tool list", () => {
 		expect(convertTools([])).toBeUndefined();
 		expect(convertTools([], true)).toBeUndefined();
