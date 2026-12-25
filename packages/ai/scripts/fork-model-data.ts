@@ -1,3 +1,4 @@
+import { AZURE_CONTEXT_WINDOW_OVERRIDES } from "../catalog/providers/azure.ts";
 import type { AnyModel, ImageModel } from "../src/types.ts";
 
 const CHAT_METADATA_APIS = new Set([
@@ -11,12 +12,6 @@ const CHAT_METADATA_APIS = new Set([
 	"google-generative-ai",
 	"google-vertex",
 	"pi-messages",
-]);
-const FORK_AZURE_CONTEXT_WINDOW_OVERRIDES = new Map([
-	["gpt-6-astra", 1050000],
-	["gpt-6-luna", 1050000],
-	["gpt-6-sol", 1050000],
-	["gpt-6.1-sol", 1050000],
 ]);
 const DEFAULT_IMAGE_RESIZE = {
 	maxWidth: 2000,
@@ -104,8 +99,9 @@ export function applyForkModelMetadata(model: ForkModelData): void {
 		};
 	}
 	if (model.provider === "azure" && model.api === "azure-openai-responses") {
-		const contextWindow = FORK_AZURE_CONTEXT_WINDOW_OVERRIDES.get(model.id);
-		if (contextWindow !== undefined) model.contextWindow = contextWindow;
+		if (Object.hasOwn(AZURE_CONTEXT_WINDOW_OVERRIDES, model.id)) {
+			model.contextWindow = AZURE_CONTEXT_WINDOW_OVERRIDES[model.id];
+		}
 	}
 	if (
 		model.api === "openai-completions" &&

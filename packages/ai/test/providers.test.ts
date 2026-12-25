@@ -138,6 +138,9 @@ describe("builtin providers", () => {
 		expect(getBuiltinModel("amazon-bedrock", "anthropic.claude-haiku-4-5-20251001-v1:0").inputLimits).toMatchObject({
 			images: { maxPerMessage: 20 },
 		});
+		const bedrock = getBuiltinModels("amazon-bedrock").filter((model) => model.input.includes("image"));
+		expect(bedrock.length).toBeGreaterThan(0);
+		for (const model of bedrock) expect(model.inputLimits?.images?.maxPerMessage, model.id).toBe(20);
 		expect(getBuiltinModel("openai", "gpt-4o").inputLimits).toMatchObject({
 			maxRequestBytes: 512 * 1024 * 1024,
 			images: { maxPerRequest: 1500 },

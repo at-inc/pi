@@ -28,6 +28,7 @@ import { retryProviderRequest } from "../utils/provider-retry.ts";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
 import { collapseSystemMessages, withoutInitialSystemMessage } from "../utils/transcript.ts";
 import { getJsonSchemaToolParameters, resolveJsonSchemaStrictSampling } from "./constrained-sampling.ts";
+import { getGeminiMajorVersion, isGemini3OrLaterById, usesThinkingLevelById } from "./google-model-id.ts";
 import { transformMessages } from "./transform-messages.ts";
 
 type GoogleApiType = "google-generative-ai" | "google-vertex" | "google-interactions";
@@ -71,22 +72,12 @@ export function resolveGoogleThinkingLevel<T extends GoogleApiType>(
 
 /**
  * Whether this model uses Gemini's discrete `thinkingLevel` control instead of
- * the token-based `thinkingBudget` control. Supported levels come from the
- * model's `thinkingLevelMap`; this only selects the Google wire format.
+ * the token-based `thinkingBudget` control: `compat.thinkingConfig`, else the model ID.
+ * Supported levels come from the model's `thinkingLevelMap`; this only selects the Google wire format.
  */
 export function usesGoogleThinkingLevel<T extends GoogleApiType>(model: Model<T>): boolean {
-	const id = model.id.toLowerCase();
-	return (
-		// Match Gemini 3 Pro/Flash IDs with or without a minor version, such as
-		// gemini-3-flash-preview, gemini-3.1-pro-preview, and gemini-3.8-flash.
-		/gemini-3(?:\.\d+)?-(?:pro|flash)/.test(id) ||
-		// Match Gemini 4 and later, such as gemini-4-argon (#10890).
-		(getGeminiFeatureVersion(id) ?? 0) >= 4 ||
-		id === "gemini-flash-latest" ||
-		id === "gemini-flash-lite-latest" ||
-		// Match both hosted Gemma 4 naming forms: gemma-4-* and gemma4-*.
-		/gemma-?4/.test(id)
-	);
+	const format = model.compat?.thinkingConfig;
+	return format !== undefined ? format === "level" : usesThinkingLevelById(model.id);
 }
 
 export function toGoogleThinkingLevel(level: ResolvedGoogleThinkingLevel): GoogleApiThinkingLevel {
@@ -214,26 +205,17 @@ function resolveThoughtSignature(isSameProviderAndModel: boolean, signature: str
 }
 
 /**
- * Models via Google APIs that require explicit tool call IDs in function calls/responses.
+ * Whether function calls and responses must carry the tool call ID: `compat.requiresToolCallId`, else the model ID.
  */
-export function requiresToolCallId(modelId: string): boolean {
+export function requiresToolCallId<T extends GoogleApiType>(model: Model<T>): boolean {
 	return (
-		modelId.startsWith("claude-") || modelId.startsWith("gpt-oss-") || (getGeminiFeatureVersion(modelId) ?? 0) >= 3
+		model.compat?.requiresToolCallId ??
+		(model.id.startsWith("claude-") || model.id.startsWith("gpt-oss-") || isGemini3OrLaterById(model.id))
 	);
 }
 
-function getGeminiFeatureVersion(modelId: string): number | undefined {
-	const id = modelId.toLowerCase();
-	if (id === "gemini-helium") return 4;
-
-	// Unanchored like usesGoogleThinkingLevel: some hosts prefix the ID, e.g. randomprefix-gemini-4-argon (#12321).
-	const match = id.match(/gemini(?:-live)?-(\d+)/);
-	if (!match) return undefined;
-	return Number.parseInt(match[1], 10);
-}
-
 function supportsMultimodalFunctionResponse(modelId: string): boolean {
-	const version = getGeminiFeatureVersion(modelId);
+	const version = getGeminiMajorVersion(modelId);
 	return version === undefined || version >= 3;
 }
 
@@ -244,10 +226,9 @@ export function convertMessages<T extends GoogleApiType>(model: Model<T>, contex
 	// Gemini has no mid-conversation system messages; the leading prompt is sent as systemInstruction.
 	const conversation = withoutInitialSystemMessage(collapseSystemMessages(context).messages);
 	const contents: Content[] = [];
-	const supportsMigrationSignature =
-		model.api === "google-generative-ai" && (getGeminiFeatureVersion(model.id) ?? 0) >= 3;
+	const supportsMigrationSignature = model.api === "google-generative-ai" && isGemini3OrLaterById(model.id);
 	const normalizeToolCallId = (id: string): string => {
-		if (!requiresToolCallId(model.id)) return id;
+		if (!requiresToolCallId(model)) return id;
 		return id.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 64);
 	};
 
@@ -327,7 +308,7 @@ export function convertMessages<T extends GoogleApiType>(model: Model<T>, contex
 						functionCall: {
 							name: block.name,
 							args: block.arguments ?? {},
-							...(requiresToolCallId(model.id) ? { id: block.id } : {}),
+							...(requiresToolCallId(model) ? { id: block.id } : {}),
 						},
 						...(thoughtSignature && { thoughtSignature }),
 					};
@@ -366,7 +347,7 @@ export function convertMessages<T extends GoogleApiType>(model: Model<T>, contex
 				},
 			}));
 
-			const includeId = requiresToolCallId(model.id);
+			const includeId = requiresToolCallId(model);
 			const functionResponsePart: Part = {
 				functionResponse: {
 					name: msg.toolName,
@@ -517,11 +498,11 @@ export function convertTools(
 }
 
 /**
- * Gemini 3+ enforces required function parameters in validated tool-calling modes.
- * `compat.supportsStrictMode` overrides the model ID detection, e.g. for Gemini models served under IDs without the version.
+ * Gemini 3+ enforces required function parameters in validated tool-calling modes:
+ * `compat.supportsStrictMode`, else the model ID.
  */
 export function supportsGoogleStrictToolSampling<T extends GoogleApiType>(model: Model<T>): boolean {
-	return model.compat?.supportsStrictMode ?? (getGeminiFeatureVersion(model.id) ?? 0) >= 3;
+	return model.compat?.supportsStrictMode ?? isGemini3OrLaterById(model.id);
 }
 
 /** Map tool choice string to Gemini FunctionCallingConfigMode. */
