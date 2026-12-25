@@ -26,7 +26,7 @@ import {
 	versionAt,
 } from "../contracts/internal.ts";
 import { ChordError, type FailureCause, isChordError, type Principal } from "../data/index.ts";
-import { asChordError } from "../data/internal.ts";
+import { asChordError, keptCause, keptError } from "../data/internal.ts";
 import { type Encoder, encoder, type Op, PendingOps } from "../delta/index.ts";
 import {
 	type Attempt,
@@ -76,6 +76,12 @@ type HoldMessage = Extract<Message, { readonly kind: "hold" }>;
  * ones this host honours, sent on as they are when it relays the hold.
  */
 export type HoldRequest = Omit<HoldMessage, "kind" | "origin" | "hold" | "principal" | "incarnation">;
+
+/**
+ * Whom a hold acts for: its calls read the principal here as they start, so an update sets it here only
+ * (`ProviderSide`, design §4 "Principal updates").
+ */
+export type HoldCaller = Caller & { principal: Principal };
 
 /**
  * Where a hold stands: `unplaced` in the unbound index until the host's publication places it; `pending` until its
@@ -169,7 +175,7 @@ const NOTHING_FOLLOWED: HoldFollows = { set: NO_FOLLOW_SET, ...NO_NAMES, fresh: 
 export class Hold implements Holder, UnboundRequest {
 	readonly id: number;
 	/** Whom the hold acts for: its calls run as it, with its origin's incarnation. */
-	readonly caller: Caller;
+	readonly caller: HoldCaller;
 	/** The limits per part of its params and its calls' arguments: its link's, the decoded one smaller when stamped (Q2). */
 	readonly limits: Limits;
 	readonly #provider: ProviderSide;
@@ -215,7 +221,7 @@ export class Hold implements Holder, UnboundRequest {
 	/** What its consumer follows (ERNDL-1242, `HoldFollows`): the shared `NOTHING_FOLLOWED` for most holds. */
 	#follows: HoldFollows;
 
-	constructor(id: number, provider: ProviderSide, caller: Caller, limits: Limits, follows: FollowSet) {
+	constructor(id: number, provider: ProviderSide, caller: HoldCaller, limits: Limits, follows: FollowSet) {
 		this.id = id;
 		this.#provider = provider;
 		this.caller = caller;
@@ -296,7 +302,7 @@ export class Hold implements Holder, UnboundRequest {
 	}
 
 	/** Whom it acts for (the unbound index's revocation). */
-	get principal(): Principal | undefined {
+	get principal(): Principal {
 		return this.caller.principal;
 	}
 
@@ -352,7 +358,7 @@ export class Hold implements Holder, UnboundRequest {
 				link.close();
 				return;
 			}
-			served = link.host.serving(request, params, this.caller.principal!, link.context);
+			served = link.host.serving(request, params, this.caller.principal, link.context);
 		} catch (error) {
 			this.#refuse(request, { kind: "broken", error: asChordError(error, request.type) });
 			return;
@@ -518,7 +524,7 @@ export class Hold implements Holder, UnboundRequest {
 			// One that still arrives was sent before its consumer learnt of the failure; for a denial that is access
 			// withdrawn under the call (`forbidden/revoked`), whether it had reached this host or not.
 			const refusal = cause.kind === "denied" ? revoked(object.label, cause.error) : cause.error;
-			this.#latest = { kind: "refused", error: refusal };
+			this.#latest = { kind: "refused", error: keptError(refusal) };
 			this.#state = { kind: "pending", told: cause.error };
 		} else if (state.kind === "loading" && current.told !== undefined) {
 			this.#provider.send({ kind: "loading", hold: this.id });
@@ -1093,9 +1099,11 @@ export class Hold implements Holder, UnboundRequest {
 	 * publication starts it again), for a `retry` otherwise.
 	 */
 	#refuse(request: HoldRequest, cause: FailureCause): void {
-		this.#state = { kind: "refused", request: owned(request), cause };
-		this.#latest = { kind: "refused", error: cause.error };
-		if (cause.kind === "waiting") this.#provider.link.host.index(request.type, this, cause);
+		// Kept until a retry or a publication: an inert copy (a host address's throw keeps its plugin's code).
+		const kept = keptCause(cause);
+		this.#state = { kind: "refused", request: owned(request), cause: kept };
+		this.#latest = { kind: "refused", error: kept.error };
+		if (kept.kind === "waiting") this.#provider.link.host.index(request.type, this, kept);
 		this.#provider.send({
 			kind: "failed",
 			hold: this.id,

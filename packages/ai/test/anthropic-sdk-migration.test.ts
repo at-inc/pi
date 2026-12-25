@@ -77,7 +77,7 @@ describe("Anthropic SDK v1 wire compatibility", () => {
 		expect(request.headers.get("anthropic-version")).toBe("2026-10-21");
 		expect(request.headers.get("authorization")).toBe("Bearer test-key");
 		expect(request.headers.has("x-api-key")).toBe(false);
-		expect(request.headers.get("user-agent")).toBe(formatUserAgent());
+		expect(request.headers.get("user-agent")).toBe(formatUserAgent({ client: "" }));
 		expect(body).not.toHaveProperty("temperature");
 		expect(body).not.toHaveProperty("top_p");
 		expect(body).not.toHaveProperty("top_k");

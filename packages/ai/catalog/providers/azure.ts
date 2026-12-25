@@ -4,7 +4,7 @@ import { enableOpenAiGrammarTools } from "../families/openai.ts";
 
 // Azure Foundry deploys these with larger context windows than OpenAI's own short-tier defaults.
 // See models-sold-directly-by-azure docs.
-const CONTEXT_WINDOW_OVERRIDES: Record<string, number> = {
+export const AZURE_CONTEXT_WINDOW_OVERRIDES: Record<string, number> = {
 	"gpt-5.4": 1050000,
 	"gpt-5.5": 1050000,
 	"gpt-5.6-luna": 1050000,
@@ -33,7 +33,7 @@ function openAiModels(models: ChatModel[]): ChatModel[] {
 			api: "azure-openai-responses",
 			provider: "azure",
 			baseUrl: "",
-			contextWindow: CONTEXT_WINDOW_OVERRIDES[model.id] ?? model.contextWindow,
+			contextWindow: AZURE_CONTEXT_WINDOW_OVERRIDES[model.id] ?? model.contextWindow,
 		}));
 }
 

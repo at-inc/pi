@@ -82,7 +82,7 @@ describe.sequential("Anthropic OAuth", () => {
 		expect(new URL(authUrl).searchParams.get("prompt")).toBe("login");
 	});
 
-	it("offers browser login first and uses the selected Anthropic copy code flow", async () => {
+	it("offers browser login first as the default, and an app ignoring it uses the selected copy code flow", async () => {
 		const selectPrompts: Array<{
 			message: string;
 			options: readonly { id: string; label: string }[];
@@ -130,6 +130,7 @@ describe.sequential("Anthropic OAuth", () => {
 					{ id: "browser", label: "Browser login (default)" },
 					{ id: "copy_code", label: "Copy code login (headless)" },
 				],
+				default: "browser",
 			},
 		]);
 	});
