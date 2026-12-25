@@ -10,7 +10,7 @@ import { verifyArtifactSet } from "./package-artifacts.mjs";
 const dependencySections = ["dependencies", "devDependencies", "optionalDependencies"];
 
 function createFileSpecifier(fromDirectory, path) {
-	const relativePath = relative(fromDirectory, path);
+	const relativePath = relative(realpathSync(fromDirectory), realpathSync(path));
 	return isAbsolute(relativePath) ? pathToFileURL(path).href : `file:./${relativePath.replaceAll("\\", "/")}`;
 }
 
@@ -106,8 +106,8 @@ function verifyLocalResolutions(directory, artifactSet, directPackageName, packa
 		if (typeof installed.resolved !== "string" || !installed.resolved.startsWith("file:")) {
 			throw new Error(`${name} did not resolve from a local artifact: ${String(installed.resolved)}`);
 		}
-		const resolvedPath = new URL(installed.resolved, pathToFileURL(`${directory}/`));
-		if (resolvedPath.protocol !== "file:" || resolvedPath.pathname !== pathToFileURL(artifact.tarballPath).pathname) {
+		const resolvedPath = new URL(installed.resolved, pathToFileURL(`${realpathSync(directory)}/`));
+		if (resolvedPath.href !== pathToFileURL(realpathSync(artifact.tarballPath)).href) {
 			throw new Error(`${name} resolved from the wrong local artifact: ${installed.resolved}`);
 		}
 		if (installed.integrity !== artifact.integrity)
@@ -298,7 +298,8 @@ export function verifyPnpmConsumerArtifacts({ directory, artifactSet, packageNam
 			if (typeof resolved !== "string" || !resolved.startsWith("file:")) {
 				throw new Error(`${packageName} did not resolve from a local artifact: ${String(resolved)}`);
 			}
-			if (new URL(resolved, pathToFileURL(`${directory}/`)).href !== pathToFileURL(artifact.tarballPath).href) {
+			const resolvedPath = new URL(resolved, pathToFileURL(`${realpathSync(directory)}/`));
+			if (resolvedPath.href !== pathToFileURL(realpathSync(artifact.tarballPath)).href) {
 				throw new Error(`${packageName} resolved from the wrong local artifact: ${resolved}`);
 			}
 			if (installed.resolution.integrity !== artifact.integrity)
