@@ -280,8 +280,8 @@ describe("path-utils", () => {
 				path,
 				path.replace(" AM.", "\u202FAM."),
 				decomposed,
-				path.replace("'", "\u2019"),
-				decomposed.replace("'", "\u2019"),
+				path.replaceAll("'", "\u2019"),
+				decomposed.replaceAll("'", "\u2019"),
 			];
 		}
 

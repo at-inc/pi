@@ -228,9 +228,9 @@ async function heldNpm() {
 	await writeFiles(tools, {
 		"npm.mjs": [
 			'import { existsSync, writeFileSync } from "node:fs";',
-			`writeFileSync(${JSON.stringify(started)}, "");`,
+			`writeFileSync(${jsString(started)}, "");`,
 			"const until = Date.now() + 60_000;",
-			`const released = () => existsSync(${JSON.stringify(go)});`,
+			`const released = () => existsSync(${jsString(go)});`,
 			"const wait = () => (released() ? process.exit(0) : Date.now() > until ? process.exit(1) : setTimeout(wait, 5));",
 			"wait();",
 		].join("\n"),
@@ -5315,8 +5315,8 @@ describe("a selection of plugins (ERNDL-1839)", () => {
 	const serving = (name: string, label: string) =>
 		[
 			'import { constant, defineFacet, local, str } from "@earendil-works/chord";',
-			`const T = local("test.${name}", { version: 1, params: {}, members: { label: str() } });`,
-			`export default defineFacet((host) => host.serve(T, () => ({ label: constant(${JSON.stringify(label)}) })));`,
+			`const T = local(${jsString(`test.${name}`)}, { version: 1, params: {}, members: { label: str() } });`,
+			`export default defineFacet((host) => host.serve(T, () => ({ label: constant(${jsString(label)}) })));`,
 		].join("\n");
 	const typeOf = (name: string) => local(`test.${name}`, { version: 1, params: {}, members: { label: str() } });
 	const load = (plugins: Plugins, host: AnyHost, kind: string) =>

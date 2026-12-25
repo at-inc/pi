@@ -156,6 +156,7 @@ describe("openHttp", () => {
 				response.writeHead(302, { location: "/target" });
 				response.end();
 			} else {
+				response.setHeader("Content-Type", "text/plain");
 				response.end(`${request.method} ${request.url}`);
 			}
 		});

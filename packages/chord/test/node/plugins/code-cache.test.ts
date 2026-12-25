@@ -20,15 +20,15 @@ import {
 	type PluginScript,
 } from "../../../src/node/plugins/index.ts";
 import { expectCollected } from "../../support.ts";
-import { HOST_PACKAGES, KINDS, tempRoot, writePlugin } from "./support.ts";
+import { HOST_PACKAGES, jsString, KINDS, tempRoot, writePlugin } from "./support.ts";
 
 /** Writes plugin `<name>` serving `test.<name>` labelled `label` from its worker facet. */
 async function plugin(root: string, name: string, label: string): Promise<void> {
 	await writePlugin(root, name, {
 		"worker.ts": [
 			'import { constant, defineFacet, local, str } from "@earendil-works/chord";',
-			`const Item = local("test.${name}", { version: 1, params: {}, members: { label: str() } });`,
-			`export default defineFacet((host) => host.serve(Item, () => ({ label: constant(${JSON.stringify(label)}) })));`,
+			`const Item = local(${jsString(`test.${name}`)}, { version: 1, params: {}, members: { label: str() } });`,
+			`export default defineFacet((host) => host.serve(Item, () => ({ label: constant(${jsString(label)}) })));`,
 		].join("\n"),
 	});
 }
@@ -173,7 +173,7 @@ describe("what it keeps alive", () => {
 				"worker.ts": [
 					'import { constant, defineFacet, local, str } from "@earendil-works/chord";',
 					'const Item = local("test.a", { version: 1, params: {}, members: { label: str() } });',
-					`const facet = defineFacet((host) => host.serve(Item, () => ({ label: constant(${JSON.stringify(label)}) })));`,
+					`const facet = defineFacet((host) => host.serve(Item, () => ({ label: constant(${jsString(label)}) })));`,
 					"globalThis.codeCacheProbe?.push(new WeakRef(facet));",
 					"export default facet;",
 				].join("\n"),

@@ -36,13 +36,18 @@ export async function recordUsage(
 	key: string,
 	usage: Usage,
 ): Promise<void> {
-	const totals = (await tx.doc(UsageDoc, conversationId))[bucket];
+	const ledger = await tx.doc(UsageDoc, conversationId);
+	const totals = ledger[bucket];
 	// Own keys only: a tool may be called `toString`.
 	const total = Object.hasOwn(totals, key) ? totals[key] : undefined;
 	// Providers may leave optional counters `undefined`; drafts take strict JSON.
-	if (total === undefined)
-		totals[key] = copyJson(usage, { omitUndefinedProperties: true }) as JsonRepresentation<Usage>;
-	else addUsage(total, usage);
+	if (total !== undefined) return addUsage(total, usage);
+	const entry = copyJson(usage, { omitUndefinedProperties: true }) as JsonRepresentation<Usage>;
+	if (key === "__proto__" || key === "constructor" || key === "prototype") {
+		ledger[bucket] = { ...totals, [key]: entry };
+	} else {
+		totals[key] = entry;
+	}
 }
 
 /** Add every counter of `usage` to `total`; optional counters are added once either side reports them. */

@@ -117,6 +117,7 @@ async function localServer(
 				}),
 			};
 			setTimeout(() => {
+				response.setHeader("Content-Type", "text/plain");
 				response.writeHead(answer.status ?? 200, answer.headers ?? {});
 				response.end(answer.body);
 			}, answer.delayMs ?? 0);

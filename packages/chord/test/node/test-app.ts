@@ -378,7 +378,7 @@ class ProjectWorkers {
 	}
 
 	async #start(address: Address): Promise<Worker> {
-		const store = await openAt(join(this.#dataDir, `${address.key.replace("|", "-")}.sqlite`));
+		const store = await openAt(join(this.#dataDir, `${address.key.replaceAll("|", "-")}.sqlite`));
 		const { telemetry, timeouts } = this.#options;
 		const host = createHost<TestPrincipal>({
 			address,
