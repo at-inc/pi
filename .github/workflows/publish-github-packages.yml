@@ -34,12 +34,15 @@ jobs:
   publish:
     needs: ci-passed
     runs-on: ubuntu-latest
+    env:
+      SOURCE_REF: ${{ needs.ci-passed.outputs.sha }}
 
     steps:
       - name: Checkout release
         uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.release_sha || github.sha }}
+          ref: ${{ env.SOURCE_REF }}
+          persist-credentials: false
 
       - name: Setup Node.js
         uses: actions/setup-node@v4

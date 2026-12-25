@@ -7,6 +7,10 @@ on:
         description: Full SHA of the commit to publish
         required: true
         type: string
+    outputs:
+      sha:
+        description: Commit from the successful push CI run
+        value: ${{ jobs.wait.outputs.sha }}
 
 permissions: {}
 
@@ -16,11 +20,14 @@ jobs:
     timeout-minutes: 50
     permissions:
       actions: read # ci.yml's runs of the commit
+    outputs:
+      sha: ${{ steps.ci.outputs.sha }}
     env:
       GH_TOKEN: ${{ github.token }}
       SHA: ${{ inputs.sha }}
     steps:
       - name: Wait for CI to pass
+        id: ci
         run: |
           set -euo pipefail
           [[ "$SHA" =~ ^[0-9a-f]{40}$ ]]
@@ -32,12 +39,13 @@ jobs:
           while true; do
             # A request that fails is asked again at the next turn, until the deadline.
             ci="$(gh api "$runs" --jq '.workflow_runs
-              | if any(.conclusion == "success") then "passed"
+              | if any(.conclusion == "success") then first(.[] | select(.conclusion == "success") | .head_sha)
                 elif length == 0 then "none"
                 elif all(.status == "completed") then "failed \(.[0].html_url)"
                 else "running" end')" || ci=unknown
             case "$ci" in
-              passed)
+              "$SHA")
+                echo "sha=$ci" >> "$GITHUB_OUTPUT"
                 echo "CI passed for $SHA"
                 exit 0
                 ;;

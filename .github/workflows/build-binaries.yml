@@ -48,17 +48,18 @@ jobs:
 
   # Verify binary assets in a draft before publishing the GitHub Release.
   build:
-    needs: release-commit
+    needs: ci-passed
     runs-on: ubuntu-latest
     permissions:
       contents: read
     env:
       RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
+      SOURCE_REF: ${{ needs.ci-passed.outputs.sha }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.release-commit.outputs.sha }}
+          ref: ${{ env.SOURCE_REF }}
           persist-credentials: false
 
       - name: Setup Bun
@@ -153,7 +154,7 @@ jobs:
 
   stage-github-release:
     runs-on: ubuntu-latest
-    needs: [build, ci-passed]
+    needs: build
     permissions:
       actions: read
       contents: write
@@ -246,7 +247,7 @@ jobs:
   publish-github-release:
     runs-on: ubuntu-latest
     needs:
-      - release-commit
+      - ci-passed
       - stage-github-release
     permissions:
       contents: write
@@ -258,7 +259,7 @@ jobs:
       - name: Publish staged GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_SHA: ${{ needs.release-commit.outputs.sha }}
+          RELEASE_SHA: ${{ needs.ci-passed.outputs.sha }}
         run: |
           set -euo pipefail
 
