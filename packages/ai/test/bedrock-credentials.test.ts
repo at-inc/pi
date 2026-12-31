@@ -1,67 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-
-const bedrockMock = vi.hoisted(() => ({
-	constructorCalls: [] as Array<Record<string, unknown>>,
-}));
-
-vi.mock("@aws-sdk/client-bedrock-runtime", () => {
-	class BedrockRuntimeServiceException extends Error {}
-
-	class BedrockRuntimeClient {
-		constructor(config: Record<string, unknown>) {
-			bedrockMock.constructorCalls.push(config);
-		}
-
-		send(): Promise<never> {
-			return Promise.reject(new Error("mock send"));
-		}
-	}
-
-	class ConverseStreamCommand {
-		readonly input: unknown;
-
-		constructor(input: unknown) {
-			this.input = input;
-		}
-	}
-
-	return {
-		BedrockRuntimeClient,
-		BedrockRuntimeServiceException,
-		ConverseStreamCommand,
-		StopReason: {
-			END_TURN: "end_turn",
-			STOP_SEQUENCE: "stop_sequence",
-			MAX_TOKENS: "max_tokens",
-			MODEL_CONTEXT_WINDOW_EXCEEDED: "model_context_window_exceeded",
-			TOOL_USE: "tool_use",
-		},
-		CachePointType: { DEFAULT: "default" },
-		CacheTTL: { ONE_HOUR: "ONE_HOUR" },
-		ConversationRole: { ASSISTANT: "assistant", USER: "user" },
-		ImageFormat: { JPEG: "jpeg", PNG: "png", GIF: "gif", WEBP: "webp" },
-		ToolResultStatus: { ERROR: "error", SUCCESS: "success" },
-	};
-});
-
-import type { BedrockOptions } from "../src/api/bedrock-converse-stream.ts";
-import { stream as streamBedrock } from "../src/compat.ts";
 import { getBuiltinModel } from "../src/providers/all.ts";
-import type { Context, Model } from "../src/types.ts";
-
-const context: Context = {
-	messages: [{ role: "user", content: "hello", timestamp: Date.now() }],
-};
-
-async function captureClientConfig(
-	model: Model<"bedrock-converse-stream">,
-	options: BedrockOptions = {},
-): Promise<Record<string, unknown>> {
-	bedrockMock.constructorCalls.length = 0;
-	await streamBedrock(model, context, { cacheRetention: "none", ...options }).result();
-	expect(bedrockMock.constructorCalls).toHaveLength(1);
-	return bedrockMock.constructorCalls[0];
-}
+import { captureClientConfig } from "./fixtures/bedrock-client.ts";
 
 describe("bedrock credential priority", () => {
 	afterEach(() => {

@@ -11,9 +11,6 @@
 // array) or a throw dropped whole with a `subject_dropped` warning and an `extension_error` naming the tool's
 // extension; none for a tool without `subject`; a stored result written before subjects existed reads as one without.
 
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { type AssistantMessage, fauxAssistantMessage, fauxText, fauxToolCall } from "@at-inc/pi-ai";
 import {
@@ -24,16 +21,16 @@ import {
 	MemoryStorage,
 	NestedCallDoc,
 	type NestedToolExecutionResult,
-	type Storage,
 	type TaskId,
 	type ToolRegistration,
 	ToolResultEntry,
 	ToolTask,
 } from "@earendil-works/pi-durable";
 import { obj, opt, str } from "@earendil-works/pi-schema";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { openNodeSqliteStorage } from "../src/storage/sqlite/node.ts";
 import { type ChatSetup, chatSetup, openChat } from "./chat-support.ts";
+import { openKillable, sqlitePath } from "./crash-support.ts";
 import { addHooks, addTool } from "./harness-support.ts";
 import { nestedResults } from "./live-support.ts";
 import { context } from "./session-support.ts";
@@ -93,49 +90,6 @@ async function runOnce(setup: ChatSetup, responses: AssistantMessage[]) {
 }
 
 const WROTE: Tool["execute"] = async (args) => ({ output: [{ type: "text", text: `wrote ${args.path}` }] });
-
-const directories = new Set<string>();
-
-afterEach(async () => {
-	for (const directory of directories) await rm(directory, { recursive: true, force: true });
-	directories.clear();
-});
-
-async function sqlitePath(): Promise<string> {
-	const directory = await mkdtemp(join(tmpdir(), "pi-durable-nested-subject-"));
-	directories.add(directory);
-	return join(directory, "session.sqlite");
-}
-
-/** Storages of killed Harnesses, never closed by them: closed after each test. */
-const killed = new Set<Storage>();
-
-afterEach(async () => {
-	for (const storage of killed) await storage.close(context).catch(() => {});
-	killed.clear();
-});
-
-/**
- * Open a chat over the SQLite file at `path`; `kill()` is a crash: every later storage call hangs, so the Harness writes
- * nothing more, not even what a close writes for the tasks it stops.
- */
-async function openKillable(path: string, setup: ChatSetup) {
-	const inner = await openNodeSqliteStorage(path);
-	let dead = false;
-	const storage = new Proxy(inner, {
-		get(target, property) {
-			const value = Reflect.get(target, property, target);
-			if (typeof value !== "function") return value;
-			return (...args: unknown[]) => (dead ? new Promise(() => {}) : value.apply(target, args));
-		},
-	});
-	const opened = await openChat(storage, setup);
-	const kill = (): void => {
-		dead = true;
-		killed.add(inner);
-	};
-	return { ...opened, kill };
-}
 
 /** A `beforeTool` hook that moves every nested call's path under `final/`: the recorded intent differs from the request. */
 function rewritePaths(setup: ChatSetup): void {

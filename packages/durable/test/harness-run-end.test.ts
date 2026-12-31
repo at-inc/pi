@@ -1,9 +1,6 @@
 // `onRunEnd`: every run's end, however it ended, once, after the commit that ended it, by the process that published
 // that commit (spec §8.8).
 
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { fauxAssistantMessage, fauxToolCall, type Models } from "@at-inc/pi-ai";
 import type { Context } from "@earendil-works/chord/context";
 import {
@@ -25,50 +22,15 @@ import {
 	type TaskId,
 } from "@earendil-works/pi-durable";
 import { obj } from "@earendil-works/pi-schema";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { UserEntry } from "../src/entries.ts";
 import type { SessionImpl } from "../src/session/session.ts";
 import { openNodeSqliteStorage } from "../src/storage/sqlite/node.ts";
 import { allEntries, type ChatSetup, chatSetup, openChat, textOf, unanswered, waitFor } from "./chat-support.ts";
+import { killed, openKillable, sqlitePath } from "./crash-support.ts";
 import { addSection } from "./harness-support.ts";
 import { context, flush } from "./session-support.ts";
 import { aborted, completed, type Deferred, deferred } from "./task-support.ts";
-
-const directories = new Set<string>();
-/** Storages of killed Harnesses, never closed by them: closed after each test. */
-const killed = new Set<Storage>();
-
-afterEach(async () => {
-	for (const storage of killed) await storage.close(context).catch(() => {});
-	killed.clear();
-	for (const directory of directories) await rm(directory, { recursive: true, force: true });
-	directories.clear();
-});
-
-async function sqlitePath(): Promise<string> {
-	const directory = await mkdtemp(join(tmpdir(), "pi-durable-run-end-"));
-	directories.add(directory);
-	return join(directory, "session.sqlite");
-}
-
-/** Open a chat over SQLite at `path`; `kill()` simulates a crash: every later storage call hangs, so nothing more lands. */
-async function openKillable(path: string, setup: ChatSetup) {
-	const inner = await openNodeSqliteStorage(path);
-	let dead = false;
-	const storage = new Proxy(inner, {
-		get(target, property) {
-			const value = Reflect.get(target, property, target);
-			if (typeof value !== "function") return value;
-			return (...args: unknown[]) => (dead ? new Promise(() => {}) : value.apply(target, args));
-		},
-	});
-	const opened = await openChat(storage, setup);
-	const kill = (): void => {
-		dead = true;
-		killed.add(inner);
-	};
-	return { ...opened, kill };
-}
 
 /** One call of an `onRunEnd` hook: the end and the conversation it was about. */
 type Seen = { readonly end: RunEnd; readonly conversationId: ConversationId };

@@ -1,63 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-
-const bedrockMock = vi.hoisted(() => ({
-	constructorCalls: [] as Array<Record<string, unknown>>,
-}));
-
-vi.mock("@aws-sdk/client-bedrock-runtime", () => {
-	class BedrockRuntimeServiceException extends Error {}
-
-	class BedrockRuntimeClient {
-		constructor(config: Record<string, unknown>) {
-			bedrockMock.constructorCalls.push(config);
-		}
-
-		send(): Promise<never> {
-			return Promise.reject(new Error("mock send"));
-		}
-	}
-
-	class ConverseStreamCommand {
-		readonly input: unknown;
-
-		constructor(input: unknown) {
-			this.input = input;
-		}
-	}
-
-	return {
-		BedrockRuntimeClient,
-		BedrockRuntimeServiceException,
-		ConverseStreamCommand,
-		StopReason: {
-			END_TURN: "end_turn",
-			STOP_SEQUENCE: "stop_sequence",
-			MAX_TOKENS: "max_tokens",
-			MODEL_CONTEXT_WINDOW_EXCEEDED: "model_context_window_exceeded",
-			TOOL_USE: "tool_use",
-		},
-		CachePointType: { DEFAULT: "default" },
-		CacheTTL: { ONE_HOUR: "ONE_HOUR" },
-		ConversationRole: { ASSISTANT: "assistant", USER: "user" },
-		ImageFormat: { JPEG: "jpeg", PNG: "png", GIF: "gif", WEBP: "webp" },
-		ToolResultStatus: { ERROR: "error", SUCCESS: "success" },
-	};
-});
-
-import { getModel, stream as streamBedrock } from "../src/compat.ts";
+import { getModel } from "../src/compat.ts";
 import type { ClientIdentity } from "../src/utils/identity.ts";
 import { PI_AI_VERSION } from "../src/utils/version.ts";
+import { captureClientConfig } from "./fixtures/bedrock-client.ts";
 
-/** The `customUserAgent` the Bedrock client was created with for a request with `identity`. */
-async function customUserAgent(identity?: ClientIdentity): Promise<unknown> {
-	bedrockMock.constructorCalls.length = 0;
-	await streamBedrock(
-		getModel("amazon-bedrock", "us.anthropic.claude-opus-4-8"),
-		{ messages: [{ role: "user", content: "hello", timestamp: Date.now() }] },
-		{ cacheRetention: "none", identity },
-	).result();
-	expect(bedrockMock.constructorCalls).toHaveLength(1);
-	return bedrockMock.constructorCalls[0].customUserAgent;
+async function customUserAgent(identity?: ClientIdentity) {
+	const model = getModel("amazon-bedrock", "us.anthropic.claude-opus-4-8");
+	return (await captureClientConfig(model, { identity })).customUserAgent;
 }
 
 beforeEach(() => {
