@@ -29,6 +29,7 @@ test("manual, scheduled, and PR runs check out only their workflow revision", ()
 });
 
 test("CI-triggered publication requires a successful main push in this repository", () => {
+	assert.deepEqual(workflow.on.workflow_run.branches, ["main"]);
 	assert.equal(
 		workflow.jobs.generate.if,
 		"${{ github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == github.repository && github.event.workflow_run.head_sha == github.sha) }}",
