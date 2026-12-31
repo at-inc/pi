@@ -49,7 +49,7 @@ npm run check
 ./test.sh
 ```
 
-Both must pass.
+Both must pass. For individual packages and test files, see [Running tests](README.md#running-tests).
 
 Do not edit `CHANGELOG.md`. Changelog entries are added by maintainers.
 

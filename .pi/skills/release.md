@@ -40,7 +40,7 @@ Run repository commands from the repo root (two directories above this skill), u
    PI_ALLOW_LOCKFILE_CHANGE=1 npm_config_min_release_age=0 npm run release:minor    # breaking changes
    ```
    Review any lockfile, shrinkwrap, or install lock diffs the release creates before push. The fork retains its published CLI shrinkwrap even though upstream recommends the managed installer.
-   If the test suite already passed in `npm run release:local` and only fails from machine load, `PI_RELEASE_SKIP_TESTS=1` skips `./test.sh` in the release script; checks and the packed install check still run. Use it only with the user's approval.
+   The script releases main's newest commit only, and only once CI passed for it: it waits while CI runs and stops when CI is red. It runs no tests itself. `PI_RELEASE_SKIP_CI=1` skips that wait, for a newest commit CI never ran on (one a workflow pushed); use it only with the user's approval. The tag's own CI run must pass before anything is published either way.
 
    Use `npm_config_min_release_age=0` only for the release command. The repo's normal npm age gate can otherwise block the release lockfile refresh when the current workspace package version was published recently.
 
@@ -50,4 +50,4 @@ Run repository commands from the repo root (two directories above this skill), u
 
 5. **CI builds the Nix release**: the tag push also triggers `.github/workflows/nix.yml`, which builds the tagged flake on Linux and macOS. The workflow does not write branches or catalog pins back to this fork. `nix run .` runs the local fork checkout. If a tagged Nix build fails, the tag cannot be fixed, so ship the fix in the next release.
 
-6. **If release or package publication fails**: inspect the failed job. For transient CI failures, rerun CI's failed jobs first, then the failed release jobs. Before publishing the GitHub Release, the binary workflow cleans up a failed draft. After the release is public, do not rerun the binary workflow against that tag; rerun the failed GitHub Packages job or dispatch its workflow at the same tag instead. If `source_ref` was used for recovery, pass the exact binary build commit as `release_sha`. Do not rerun `npm run release:patch` or `npm run release:minor` for the same version.
+6. **If release or package publication fails**: inspect the failed job. For transient CI failures, rerun CI's failed jobs first, then the failed release jobs. The draft GitHub Release stays for that rerun; delete it by hand if the release is abandoned. After the release is public, do not rerun the binary workflow against that tag; rerun the failed GitHub Packages job or dispatch its workflow at the same tag instead. If `source_ref` was used for recovery, pass the exact binary build commit as `release_sha`. Do not rerun `npm run release:patch` or `npm run release:minor` for the same version.

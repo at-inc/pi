@@ -105,9 +105,29 @@ npm install --ignore-scripts  # Install all dependencies without running lifecyc
 npm run build         # Refresh model data, then build all packages
 npm run build:offline # Rebuild using existing model data without network access
 npm run check         # Lint, format, and type check
-./test.sh            # Run tests (skips LLM-dependent tests without API keys)
+./test.sh            # Run the package tests (see Running tests)
 ./pi-test.sh         # Run pi from sources (can be run from any directory)
 ```
+
+### Running tests
+
+```bash
+# All package tests (packages/*); needs rg and fd on PATH
+./test.sh
+
+# One part of them: coding-agent, durable, chord or other
+./test.sh scripts/test-suite.sh chord
+
+# One test file, from its package's folder
+cd packages/ai
+node ../../node_modules/vitest/dist/cli.js --run test/<file>.test.ts
+
+# One pi-tui test file (it uses node:test, not vitest)
+cd ../tui
+node --test test/<file>.test.ts
+```
+
+Use `./test.sh` rather than `npm test` at the root: it runs without your API keys and settings, while `npm test` also runs tests against real providers when it finds keys. Run `npm run build` first: the full Chord and Durable suites need it.
 
 ### Using local packages outside the monorepo
 
