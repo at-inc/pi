@@ -1,45 +1,38 @@
+import { getStaticClassifierModels } from "../../scripts/classifier-model-data.ts";
 import { CLOUDFLARE_WORKERS_AI_BASE_URL, CLOUDFLARE_WORKERS_AI_REST_BASE_URL } from "../../src/api/cloudflare.ts";
 import type { ClassifierModel } from "../../src/types.ts";
-import { defineProvider, modelsDevModels } from "../define.ts";
+import { defineProvider, modelsDevClassifiers, modelsDevModels, type ProviderContext } from "../define.ts";
 
-function classifier(
-	id: string,
-	name: string,
-	input: number,
-	contextWindow: number,
-	imageInput: "images" | "assets",
-): ClassifierModel<"cloudflare-workers-ai-system-one"> {
-	return {
-		type: "classifier",
-		id,
-		name,
+// Images per request each Clef model accepts, which models.dev does not carry: `images.maxItems` in the
+// model pages' input schema. Clef Omni also takes audio and video, which classifier contexts do not carry.
+// https://developers.cloudflare.com/workers-ai/models/clef-2/, https://developers.cloudflare.com/workers-ai/models/clef/,
+// https://developers.cloudflare.com/workers-ai/models/clef-flash/, https://developers.cloudflare.com/workers-ai/models/clef-omni/
+const CLEF_MAX_IMAGES: Record<string, number> = {
+	"@cf/cloudflare/clef-2": 32,
+	"@cf/cloudflare/clef": 4,
+	"@cf/cloudflare/clef-flash": 4,
+	"@cf/cloudflare/clef-omni": 4,
+};
+
+/** Clef models from models.dev. They take PNG, JPEG, or WebP images as an `images` list of data URLs. */
+function clefModels(ctx: ProviderContext): ClassifierModel<"cloudflare-workers-ai-system-one">[] {
+	return modelsDevClassifiers(ctx, "cloudflare-workers-ai", {
 		api: "cloudflare-workers-ai-system-one",
-		provider: "cloudflare-workers-ai",
+		protocol: "workers-ai-run",
+		// models.dev lists the full /ai/run URL; the API appends "run" itself.
 		baseUrl: CLOUDFLARE_WORKERS_AI_REST_BASE_URL,
-		input: ["text", "image"],
-		cost: { input, output: 0, cacheRead: 0, cacheWrite: 0 },
-		contextWindow,
-		compat: { imageInput },
-	};
+		compat: { imageInput: "images" },
+		map(model) {
+			// Other decision models on Workers AI may take images in another form.
+			if (!model.id.startsWith("@cf/cloudflare/clef")) return undefined;
+			// models.dev lists 65,536; Cloudflare's page lists 64,000.
+			if (model.id === "@cf/cloudflare/clef-omni") model.contextWindow = 64000;
+			const maxPerRequest = CLEF_MAX_IMAGES[model.id];
+			if (maxPerRequest) model.inputLimits = { images: { maxPerRequest } };
+			return model;
+		},
+	});
 }
-
-// Workers AI has no unauthenticated catalog, so its System One models are listed here from
-// Cloudflare's model pages.
-const CLASSIFIER_MODELS = [
-	// Cloudflare-hosted Clef decision models. They take up to four PNG, JPEG, or WebP images as data URLs.
-	// Clef Omni also takes audio and video, which classifier contexts do not carry.
-	// Pricing and context: https://developers.cloudflare.com/workers-ai/models/clef/,
-	// https://developers.cloudflare.com/workers-ai/models/clef-flash/,
-	// and https://developers.cloudflare.com/workers-ai/models/clef-omni/
-	classifier("@cf/cloudflare/clef", "Clef", 0.24, 65536, "images"),
-	classifier("@cf/cloudflare/clef-flash", "Clef Flash", 0.038, 24576, "images"),
-	classifier("@cf/cloudflare/clef-omni", "Clef Omni", 0.15, 64000, "images"),
-	// TypeSafe's Jev models take PNG and JPEG images as System One assets.
-	// https://developers.cloudflare.com/ai/models/typesafe/jev/ (jev-latest)
-	// and https://developers.cloudflare.com/ai/models/typesafe/jev-1.14.0/
-	classifier("typesafe/jev", "Jev", 0.042, 32000, "assets"),
-	classifier("typesafe/jev-1.14.0", "Jev 1.14", 0.042, 32000, "assets"),
-];
 
 // These models reject null content when an assistant message contains only tool calls.
 const NON_NULL_ASSISTANT_CONTENT_MODELS = new Set([
@@ -63,7 +56,13 @@ export default defineProvider({
 				return model;
 			},
 		}),
-	classifiers: () => CLASSIFIER_MODELS,
+	classifiers: (ctx) => {
+		const models = clefModels(ctx);
+		for (const fallback of getStaticClassifierModels(ctx.providerId)) {
+			if (!models.some((model) => model.id === fallback.id)) models.push(fallback);
+		}
+		return models;
+	},
 	compat: {
 		"openai-completions": {
 			supportsStore: false,

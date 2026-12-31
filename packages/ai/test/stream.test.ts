@@ -700,10 +700,17 @@ describe("Generate E2E Tests", () => {
 		},
 	);
 
-	describe.skipIf(!hasCloudflareAiGatewayCredentials() || !process.env.ANTHROPIC_API_KEY)(
-		"Cloudflare AI Gateway → Anthropic BYOK (claude-sonnet-4-6 via /anthropic messages)",
+	// The gateway's Anthropic route by what the model is, never by a name: a regenerated catalog drops old models. The
+	// cheapest one with thinking (the thinking cases need it).
+	const gatewayAnthropic = getModels("cloudflare-ai-gateway")
+		.filter((model) => model.api === "anthropic-messages" && model.reasoning)
+		.sort((a, b) => a.cost.input - b.cost.input)[0];
+	describe.skipIf(
+		!hasCloudflareAiGatewayCredentials() || !process.env.ANTHROPIC_API_KEY || gatewayAnthropic === undefined,
+	)(
+		`Cloudflare AI Gateway → Anthropic BYOK (${gatewayAnthropic?.id ?? "none listed"} via /anthropic messages)`,
 		() => {
-			const llm = getModel("cloudflare-ai-gateway", "claude-sonnet-4-6");
+			const llm = gatewayAnthropic!;
 			const options = { headers: { Authorization: `Bearer ${process.env.ANTHROPIC_API_KEY}` } };
 			const thinkingOptions = {
 				...options,

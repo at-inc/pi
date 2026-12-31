@@ -7,22 +7,23 @@
  *   node scripts/release.mjs <x.y.z>
  *
  * Steps:
- * 1. Check the npm version and for uncommitted changes
+ * 1. Check the npm version, for uncommitted changes, and that CI passed for main
  * 2. Verify every npm-published workspace package is registered on npm,
  *    pin the newest model catalog for Nix, and build with it
  * 3. Bump version via npm run version:xxx or set an explicit version
  * 4. Update CHANGELOG.md files: [Unreleased] -> [version] - date
  * 5. Regenerate release artifacts
- * 6. Run checks and tests
+ * 6. Run checks
  * 7. Commit and tag the release
  * 8. Add new [Unreleased] section to changelogs
  * 9. Commit next-cycle changelog updates
- * 10. Push main and the tag to trigger CI publication and verified pi.dev announcement
+ * 10. Push main and the tag to trigger GitHub Release and GitHub Packages publication
  */
 
 import { execSync, spawnSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { waitForCi } from "./release-ci.mjs";
 import { getNpmWorkspacePackages, getPublicWorkspacePackages } from "./release-packages.mjs";
 import { hydrateModelCatalogBytes, updateModelCatalogPin } from "./update-model-catalog-pin.mjs";
 
@@ -254,7 +255,7 @@ function addUnreleasedSection() {
 // Main flow
 console.log("\n=== Release Script ===\n");
 
-// 1. Check the npm version and for uncommitted changes
+// 1. Check the npm version, for uncommitted changes, and that CI passed for main
 // The release rewrites package-lock.json. npm 10 (bundled with Node 22) drops the `libc`
 // fields that tell npm which native packages are glibc and which are musl builds.
 console.log("Checking npm version...");
@@ -274,6 +275,25 @@ if (status && status.trim()) {
 	process.exit(1);
 }
 console.log("  Working directory clean\n");
+
+if (process.env.PI_RELEASE_SKIP_CI === "1") {
+	console.log("Skipping the check of main's CI (PI_RELEASE_SKIP_CI=1)\n");
+} else {
+	console.log("Checking that CI passed for main...");
+	run("git fetch --quiet origin main");
+	const head = run("git rev-parse HEAD", { silent: true }).trim();
+	if (head !== run("git rev-parse FETCH_HEAD", { silent: true }).trim()) {
+		console.error("Error: HEAD is not origin/main's newest commit. Pull and push first.");
+		process.exit(1);
+	}
+	try {
+		await waitForCi(head);
+	} catch (error) {
+		console.error(`Error: ${error.message}`);
+		process.exit(1);
+	}
+	console.log(`  CI passed for ${head}\n`);
+}
 
 // 2. Verify npm package registration before modifying the worktree.
 assertPackagesAreRegisteredWithNpm();
@@ -301,24 +321,14 @@ run("npm run shrinkwrap:coding-agent");
 run("npm run install-lock:coding-agent");
 console.log();
 
-// 6. Run checks and tests
+// 6. Run checks
 console.log("Running checks...");
 run("npm run check");
 console.log();
 
-console.log("Building packages for tests...");
+console.log("Building packages...");
 run("npm run build:offline");
 console.log();
-
-// PI_RELEASE_SKIP_TESTS=1 skips the test suite, e.g. when it already passed in `npm run release:local`
-// and an overloaded machine makes timing-sensitive tests fail. Checks and the install check still run.
-if (process.env.PI_RELEASE_SKIP_TESTS === "1") {
-	console.log("Skipping tests (PI_RELEASE_SKIP_TESTS=1)\n");
-} else {
-	console.log("Running tests...");
-	run("./test.sh");
-	console.log();
-}
 
 console.log("Checking the packed coding-agent consumer install...");
 run("npm run check:package-install");
@@ -348,4 +358,4 @@ run("git push origin main");
 run(`git push origin v${version}`);
 console.log();
 
-console.log(`=== Prepared release v${version}; CI publication and pi.dev announcement start after the tag push ===`);
+console.log(`=== Prepared release v${version}; GitHub publication starts after the tag push ===`);

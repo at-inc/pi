@@ -2,9 +2,6 @@
 // request is a failed attempt under the retry policy, and every other task ends visibly once it was cut off
 // `settings.restartLimit` times in a row (#11139).
 
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import {
 	type AssistantMessage,
 	type FauxResponseStep,
@@ -23,57 +20,18 @@ import {
 	type LiveState,
 	MemoryStorage,
 	ROOT_CONVERSATION_ID,
-	type Storage,
 	type SubmissionId,
 	type TaskId,
 } from "@earendil-works/pi-durable";
 import { obj } from "@earendil-works/pi-schema";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { openNodeSqliteStorage } from "../src/storage/sqlite/node.ts";
 import { commitWrites } from "../src/testing/commit-writes.ts";
 import { allEntries, type ChatSetup, chatSetup, openChat, textOf, unanswered, waitFor } from "./chat-support.ts";
+import { openKillable as open, sqlitePath } from "./crash-support.ts";
 import { addSection, addTool } from "./harness-support.ts";
 import { context, followCommits } from "./session-support.ts";
 import { aborted, deferred } from "./task-support.ts";
-
-const directories = new Set<string>();
-/** Storages of killed Harnesses, never closed by them: closed after each test. */
-const killed = new Set<Storage>();
-
-afterEach(async () => {
-	for (const storage of killed) await storage.close(context).catch(() => {});
-	killed.clear();
-	for (const directory of directories) await rm(directory, { recursive: true, force: true });
-	directories.clear();
-});
-
-async function sqlitePath(): Promise<string> {
-	const directory = await mkdtemp(join(tmpdir(), "pi-durable-restart-"));
-	directories.add(directory);
-	return join(directory, "session.sqlite");
-}
-
-/**
- * Open a chat over the SQLite file at `path`. `kill()` simulates a crash: every later storage call hangs, so the Harness
- * writes nothing more, not even the `pending` records a close writes for the tasks it stops.
- */
-async function open(path: string, setup: ChatSetup) {
-	const inner = await openNodeSqliteStorage(path);
-	let dead = false;
-	const storage = new Proxy(inner, {
-		get(target, property) {
-			const value = Reflect.get(target, property, target);
-			if (typeof value !== "function") return value;
-			return (...args: unknown[]) => (dead ? new Promise(() => {}) : value.apply(target, args));
-		},
-	});
-	const opened = await openChat(storage, setup);
-	const kill = (): void => {
-		dead = true;
-		killed.add(inner);
-	};
-	return { ...opened, kill };
-}
 
 async function live(harness: Harness): Promise<Readonly<LiveState>> {
 	return (await harness.snapshot(LiveDoc, ROOT_CONVERSATION_ID, context)) ?? {};

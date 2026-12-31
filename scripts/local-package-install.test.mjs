@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import test from "node:test";
@@ -183,6 +183,17 @@ test("installs a package as the only direct dependency", (t) => {
 		() => smokeTestNpmConsumer({ artifactSet, directory: consumerDirectory, packageName: "@pi-package-test/target" }),
 		/Invalid npm lockfile/,
 	);
+});
+
+test("installs a consumer reached through a linked folder of another depth", (t) => {
+	const { artifactSet, root } = createArtifactSet(t);
+	const real = join(root, "real", "deeper");
+	mkdirSync(real, { recursive: true });
+	const linked = join(root, "linked");
+	symlinkSync(real, linked, "dir");
+	const consumerDirectory = join(linked, "consumer");
+	installConsumer({ artifactSet, directory: consumerDirectory, packageNames: ["@pi-package-test/target"] });
+	smokeTestNpmConsumer({ artifactSet, directory: consumerDirectory, packageName: "@pi-package-test/target" });
 });
 
 test("wires and installs a pnpm consumer without registry fallbacks", (t) => {

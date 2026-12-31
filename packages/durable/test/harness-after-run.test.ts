@@ -1,8 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { fauxAssistantMessage, fauxToolCall } from "@at-inc/pi-ai";
-import type { Draft } from "@earendil-works/chord/delta";
 import type { JsonValue } from "@earendil-works/chord/json";
 import {
 	CompactionTask,
@@ -11,6 +7,7 @@ import {
 	defineExtension,
 	defineTask,
 	defineTool,
+	type EntryId,
 	type EntryRecord,
 	type GenerationHooks,
 	GenerationTask,
@@ -19,56 +16,18 @@ import {
 	hookTask,
 	InboxDoc,
 	LiveDoc,
-	type LiveState,
 	MemoryStorage,
 	type RunSummary,
-	type Storage,
 	type TaskId,
 	type Tx,
 } from "@earendil-works/pi-durable";
 import { obj } from "@earendil-works/pi-schema";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { endRun } from "../src/harness/live.ts";
-import { openNodeSqliteStorage } from "../src/storage/sqlite/node.ts";
 import { allEntries, type ChatSetup, chatSetup, openChat, textOf } from "./chat-support.ts";
+import { openKillable, sqlitePath } from "./crash-support.ts";
 import { context } from "./session-support.ts";
 import { aborted, completed, type Deferred, deferred, eventually, settled } from "./task-support.ts";
-
-const directories = new Set<string>();
-/** Storages of killed Harnesses, never closed by them: closed after each test. */
-const killed = new Set<Storage>();
-
-afterEach(async () => {
-	for (const storage of killed) await storage.close(context).catch(() => {});
-	killed.clear();
-	for (const directory of directories) await rm(directory, { recursive: true, force: true });
-	directories.clear();
-});
-
-async function sqlitePath(): Promise<string> {
-	const directory = await mkdtemp(join(tmpdir(), "pi-durable-after-run-"));
-	directories.add(directory);
-	return join(directory, "session.sqlite");
-}
-
-/** Open a chat over SQLite at `path`; `kill()` simulates a crash: every later storage call hangs, so nothing more lands. */
-async function openKillable(path: string, setup: ChatSetup) {
-	const inner = await openNodeSqliteStorage(path);
-	let dead = false;
-	const storage = new Proxy(inner, {
-		get(target, property) {
-			const value = Reflect.get(target, property, target);
-			if (typeof value !== "function") return value;
-			return (...args: unknown[]) => (dead ? new Promise(() => {}) : value.apply(target, args));
-		},
-	});
-	const opened = await openChat(storage, setup);
-	const kill = (): void => {
-		dead = true;
-		killed.add(inner);
-	};
-	return { ...opened, kill };
-}
 
 /** What the after-run task and hook of a test did, and how they behave. */
 type Probe = {
@@ -1174,7 +1133,9 @@ describe("afterRun", () => {
 		opened = await openKillable(path, setup);
 		const stored = (await opened.harness.snapshot(LiveDoc, opened.root.id, context))!;
 		expect(stored.generation).toBeUndefined();
-		expect(stored.run?.afterRun).toEqual({});
+		expect(stored.run?.afterRun).toEqual({
+			summary: { reason: "answer", first: expect.any(Number), answer: expect.any(Number), last: expect.any(Number) },
+		});
 		expect(textOf(kindOf(await allEntries(opened.root), "pi.assistant")[0]!.model![0])).toBe("x".repeat(40));
 		opened.harness.resume();
 		await eventually(() => state.asked.length === 2);
@@ -1189,24 +1150,31 @@ describe("afterRun", () => {
 });
 
 describe("endRun", () => {
-	const tx = { settleSubmission: () => {} } as unknown as Tx;
-
 	// #11141
-	it("leaves a run it does not own alone, and ends an answered run without a failure", () => {
-		const live = {
-			run: { taskId: 1 as TaskId, inputs: [], turns: 0, afterRun: { tasks: [5 as TaskId] } },
-		} as unknown as Draft<LiveState>;
-		endRun(tx, live, 2 as TaskId, { status: "unanswered", reason: "faulted" });
-		expect(live.run?.afterRun).toEqual({ tasks: [5] });
-		endRun(tx, live, 1 as TaskId, { status: "unanswered", reason: "aborted" });
-		expect(live.run).toBeUndefined();
-		expect(live.runFailure).toBeUndefined();
+	it("leaves a run it does not own alone, and ends an answered run without a failure", async () => {
+		const { harness, root } = await openChat(new MemoryStorage(), chatSetup());
+		await harness.commit(async (tx) => {
+			const live = await tx.doc(LiveDoc, root.id);
+			live.run = { taskId: 1 as TaskId, inputs: [], turns: 0, afterRun: { tasks: [5 as TaskId] } };
+			await endRun(tx, live, root.id, 2 as TaskId, { status: "unanswered", reason: "faulted" });
+			expect(live.run?.afterRun).toEqual({ tasks: [5] });
+			const answer = 7 as EntryId;
+			await endRun(tx, live, root.id, 1 as TaskId, { status: "done", reason: "answer", answer, last: answer });
+			expect(live.run).toBeUndefined();
+			expect(live.runFailure).toBeUndefined();
+		}, context);
+		await harness.close(context);
 	});
 
 	// #11141
-	it("copies a failed run's first entry into runFailure", () => {
-		const live = { run: { taskId: 1 as TaskId, inputs: [], turns: 0, first: 7 } } as unknown as Draft<LiveState>;
-		endRun(tx, live, 1 as TaskId, { status: "unanswered", reason: "model_error" });
-		expect(live.runFailure).toMatchObject({ reason: "model_error", first: 7 });
+	it("copies a failed run's first entry into runFailure", async () => {
+		const { harness, root } = await openChat(new MemoryStorage(), chatSetup());
+		await harness.commit(async (tx) => {
+			const live = await tx.doc(LiveDoc, root.id);
+			live.run = { taskId: 1 as TaskId, inputs: [], turns: 0, first: 7 as EntryId };
+			await endRun(tx, live, root.id, 1 as TaskId, { status: "unanswered", reason: "model_error" });
+			expect(live.runFailure).toMatchObject({ reason: "model_error", first: 7 });
+		}, context);
+		await harness.close(context);
 	});
 });
