@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Updated the Claude Code OAuth request identity to version 2.1.358.
+
 ## [1.12.0] - 2026-12-25
 
 ### Added
